@@ -378,7 +378,17 @@ function OrdersPage() {
           o.id.toLowerCase().includes(query.toLowerCase()) ||
           o.email.toLowerCase().includes(query.toLowerCase()) ||
           (o.advisor && o.advisor.toLowerCase().includes(query.toLowerCase()));
-        const matchesStatus = statusFilter === "Todos" || o.status === statusFilter;
+        const orderSaldo =
+          o.saldo !== undefined ? o.saldo : Math.max(0, o.amount - (o.deposit !== undefined ? o.deposit : o.amount));
+
+        const matchesStatus =
+          statusFilter === "Todos"
+            ? true
+            : statusFilter === "Pendiente"
+              ? orderSaldo > 0 || o.status === "Pendiente"
+              : statusFilter === "Pagado"
+                ? orderSaldo === 0 && o.status !== "Reembolsado" && o.status !== "Fallido"
+                : o.status === statusFilter;
 
         const rawCourse = ((o as any).course as string | undefined)?.trim();
         const effectiveCourse = rawCourse && !isStudentName(rawCourse, customerNamesSet) ? rawCourse : "";

@@ -967,6 +967,15 @@ export async function getOrdersData(): Promise<Order[]> {
       const finalAdvisor = override?.advisor || naturalAdvisorName;
       const finalAdvisorId = override?.advisorId ?? naturalAssignedId;
 
+      const effectiveStatus: OrderStatus =
+        statusMap(o.status) === "Reembolsado"
+          ? "Reembolsado"
+          : statusMap(o.status) === "Fallido"
+            ? "Fallido"
+            : saldo > 0
+              ? "Pendiente"
+              : "Pagado";
+
       const order: Order = {
         id: displayId,
         rawId: o.id,
@@ -977,7 +986,7 @@ export async function getOrdersData(): Promise<Order[]> {
         amount: totalAmount,
         deposit,
         saldo,
-        status: statusMap(o.status),
+        status: effectiveStatus,
         items: 1,
         advisor: finalAdvisor,
         advisorId: finalAdvisorId ?? undefined,
