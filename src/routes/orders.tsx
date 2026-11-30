@@ -7,13 +7,25 @@ import {
   Download,
   Loader2,
   BookOpen,
+  Pencil,
+  Check,
+  X,
+  DollarSign,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { PageHeader, StatusBadge } from "@/components/dashboard";
 import { DataSourceBanner } from "@/components/data-source-banner";
-import type { OrderStatus } from "@/lib/dashboard-data";
-import { useOrdersQuery } from "@/lib/ghl-hooks";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import type { Order, OrderStatus } from "@/lib/dashboard-data";
+import { useOrdersQuery, useUpdateOrderAmountMutation } from "@/lib/ghl-hooks";
 import { useDateRange, inRange } from "@/lib/date-range";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -158,11 +170,55 @@ async function exportOrdersToExcel(
 function OrdersPage() {
   const { range } = useDateRange();
   const { data: orders, isPending } = useOrdersQuery();
+  const updateAmountMutation = useUpdateOrderAmountMutation();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<(typeof statusFilters)[number]>("Todos");
   const [courseFilter, setCourseFilter] = useState("Todos");
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
+
+  // Estado para el modal de edición de importe
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [newAmountInput, setNewAmountInput] = useState<string>("");
+  const [isSavingAmount, setIsSavingAmount] = useState(false);
+
+  function openEditModal(order: Order) {
+    setEditingOrder(order);
+    setNewAmountInput(order.amount.toString());
+  }
+
+  function closeEditModal() {
+    setEditingOrder(null);
+    setNewAmountInput("");
+    setIsSavingAmount(false);
+  }
+
+  async function handleSaveAmount(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!editingOrder) return;
+
+    const parsed = parseFloat(newAmountInput.replace(",", "."));
+    if (isNaN(parsed) || parsed < 0) {
+      toast.error("Por favor ingresa un importe válido (mayor o igual a 0).");
+      return;
+    }
+
+    setIsSavingAmount(true);
+    try {
+      const targetId = editingOrder.rawId || editingOrder.id;
+      await updateAmountMutation.mutateAsync({
+        orderId: targetId,
+        amount: parsed,
+      });
+      toast.success(`Importe actualizado a $${parsed.toFixed(2)} para ${editingOrder.customer}.`);
+      closeEditModal();
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || "No se pudo actualizar el importe.");
+    } finally {
+      setIsSavingAmount(false);
+    }
+  }
 
   // Conjunto de todos los nombres de clientes para descartarlos de los cursos
   const customerNamesSet = useMemo(() => {
@@ -311,13 +367,14 @@ function OrdersPage() {
                 <th className="px-4 py-3 font-medium">Fecha</th>
                 <th className="px-4 py-3 font-medium">Importe</th>
                 <th className="px-4 py-3 font-medium">Estado</th>
+                <th className="px-4 py-3 font-medium text-center">Acciones</th>
               </tr>
             </thead>
             <tbody>
               {isPending ? (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={7}
                     className="px-4 py-16 text-center text-sm text-muted-foreground"
                   >
                     <div className="flex items-center justify-center gap-2">
@@ -348,11 +405,25 @@ function OrdersPage() {
                           {validCourse || <span className="italic opacity-50">—</span>}
                         </td>
                         <td className="px-4 py-3 text-muted-foreground">{o.date}</td>
-                        <td className="px-4 py-3 font-semibold text-foreground">
-                          ${o.amount.toFixed(2)}
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                            <span>${o.amount.toFixed(2)}</span>
+                          </div>
                         </td>
                         <td className="px-4 py-3">
                           <StatusBadge status={o.status} />
+                        </td>
+                        <td className="px-4 py-3 text-center">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 px-2.5 text-xs gap-1.5 font-medium hover:border-primary/50 hover:bg-primary/10 hover:text-primary transition-all cursor-pointer"
+                            onClick={() => openEditModal(o)}
+                            title="Editar importe de este pedido / lead"
+                          >
+                            <Pencil className="size-3 text-primary" />
+                            <span>Editar importe</span>
+                          </Button>
                         </td>
                       </tr>
                     );
@@ -360,7 +431,7 @@ function OrdersPage() {
                   {pageItems.length === 0 && (
                     <tr>
                       <td
-                        colSpan={6}
+                        colSpan={7}
                         className="px-4 py-12 text-center text-sm text-muted-foreground"
                       >
                         Ningún pedido coincide con tu búsqueda en este rango de fechas.
@@ -400,6 +471,95 @@ function OrdersPage() {
           </div>
         </div>
       </div>
+
+      {/* Modal / Diálogo para Editar Importe */}
+      <Dialog open={!!editingOrder} onOpenChange={(open) => !open && closeEditModal()}>
+        <DialogContent className="sm:max-w-[425px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <DollarSign className="size-5 text-primary" />
+              <span>Editar Importe del Pedido</span>
+            </DialogTitle>
+            <DialogDescription>
+              Modifica el valor facturado o abonado para este cliente. El cambio se registrará inmediatamente en el sistema.
+            </DialogDescription>
+          </DialogHeader>
+
+          {editingOrder && (
+            <form onSubmit={handleSaveAmount} className="space-y-4 py-2">
+              <div className="rounded-lg border border-border/80 bg-muted/40 p-3 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Pedido:</span>
+                  <span className="font-mono font-medium text-foreground">{editingOrder.id}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Cliente / Lead:</span>
+                  <span className="font-semibold text-foreground">{editingOrder.customer}</span>
+                </div>
+                {editingOrder.course && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Curso:</span>
+                    <span className="text-foreground">{editingOrder.course}</span>
+                  </div>
+                )}
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Importe actual:</span>
+                  <span className="font-bold text-primary">${editingOrder.amount.toFixed(2)}</span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label htmlFor="order-amount-input" className="text-xs font-semibold text-foreground">
+                  Nuevo Importe ($ USD)
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-muted-foreground">
+                    $
+                  </span>
+                  <input
+                    id="order-amount-input"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    autoFocus
+                    required
+                    value={newAmountInput}
+                    onChange={(e) => setNewAmountInput(e.target.value)}
+                    placeholder="0.00"
+                    className="h-10 w-full rounded-lg border border-input bg-background pl-8 pr-3 text-sm font-semibold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground">
+                  Ingresa el valor numérico en dólares. Ejemplo: 147.00
+                </p>
+              </div>
+
+              <DialogFooter className="pt-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={closeEditModal}
+                  disabled={isSavingAmount}
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={isSavingAmount}
+                  className="gap-1.5"
+                >
+                  {isSavingAmount ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    <Check className="size-4" />
+                  )}
+                  {isSavingAmount ? "Guardando..." : "Guardar importe"}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

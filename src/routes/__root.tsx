@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { toast } from "sonner";
+import { toast, Toaster } from "sonner";
 import {
   LayoutDashboard,
   BarChart3,
@@ -271,6 +271,7 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
+        <Toaster richColors position="top-right" />
         <AppLayout />
       </AuthProvider>
     </QueryClientProvider>

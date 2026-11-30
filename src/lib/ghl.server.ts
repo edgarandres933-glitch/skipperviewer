@@ -2,6 +2,8 @@
 // SOLO servidor: importa ghl-api.server.ts (que lee el token de process.env).
 // Los componentes importan ghl.functions.ts (wrappers delgados con createServerFn).
 
+import fs from "node:fs";
+import path from "node:path";
 import {
   LOCATION_ID,
   ghlFetch,
@@ -10,6 +12,7 @@ import {
   fetchUsers,
   fetchCustomFields,
   fetchPipelines,
+  updateOpportunityAmount,
   safe,
   type RawContact,
   type RawOpportunity,
@@ -748,10 +751,94 @@ export function extractContactCourse(
   return "";
 }
 
+// ---------------------------------------------------------------------------
+// Almacenamiento local de importes editados (overrides)
+// ---------------------------------------------------------------------------
+const orderAmountOverrides = new Map<string, number>();
+
+function getAmountOverridesFilePath(): string {
+  return path.resolve(process.cwd(), ".order-amount-overrides.json");
+}
+
+function loadAmountOverrides(): Map<string, number> {
+  try {
+    const p = getAmountOverridesFilePath();
+    if (fs.existsSync(p)) {
+      const data = JSON.parse(fs.readFileSync(p, "utf-8"));
+      for (const [k, v] of Object.entries(data)) {
+        if (typeof v === "number") {
+          orderAmountOverrides.set(k, v);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn("No se pudo cargar .order-amount-overrides.json:", err);
+  }
+  return orderAmountOverrides;
+}
+
+function saveAmountOverrides() {
+  try {
+    const p = getAmountOverridesFilePath();
+    const obj: Record<string, number> = {};
+    for (const [k, v] of orderAmountOverrides.entries()) {
+      obj[k] = v;
+    }
+    fs.writeFileSync(p, JSON.stringify(obj, null, 2), "utf-8");
+  } catch (err) {
+    console.warn("No se pudo guardar .order-amount-overrides.json:", err);
+  }
+}
+
+// Cargar al inicio
+loadAmountOverrides();
+
+export async function updateOrderAmount(
+  orderIdOrRawId: string,
+  newAmount: number,
+): Promise<{ ok: boolean; amount: number; message?: string }> {
+  loadAmountOverrides();
+  const ds = await getDataset();
+
+  // Buscar oportunidad por rawId o por ID formateado (#XXXXXX o XXXXXX)
+  const cleanId = orderIdOrRawId.replace(/^#/, "").toUpperCase();
+  const targetOpp = ds.opportunities.find(
+    (o) =>
+      o.id === orderIdOrRawId ||
+      o.id.toUpperCase().endsWith(cleanId) ||
+      `#${o.id.slice(-6).toUpperCase()}` === orderIdOrRawId,
+  );
+
+  const key = targetOpp ? targetOpp.id : orderIdOrRawId;
+  orderAmountOverrides.set(key, newAmount);
+  // También guardar por id normalizado por si acaso
+  orderAmountOverrides.set(orderIdOrRawId, newAmount);
+  if (targetOpp) {
+    orderAmountOverrides.set(`#${targetOpp.id.slice(-6).toUpperCase()}`, newAmount);
+    targetOpp.monetaryValue = newAmount;
+  }
+  saveAmountOverrides();
+
+  // Si encontramos la oportunidad en la subcuenta de GHL, intentar sincronizar con la API remota
+  if (targetOpp) {
+    try {
+      await updateOpportunityAmount(targetOpp.id, newAmount);
+    } catch (e) {
+      console.warn("Sincronización remota con GHL falló o es de solo lectura, override local aplicado.");
+    }
+  }
+
+  return { ok: true, amount: newAmount };
+}
+
 export async function getOrdersData(): Promise<Order[]> {
+  loadAmountOverrides();
   const ds = await getDataset();
   if (ds.opportunities.length === 0) {
-    return mockOrders;
+    return mockOrders.map((o) => {
+      const override = orderAmountOverrides.get(o.id) ?? orderAmountOverrides.get(o.id.replace(/^#/, ""));
+      return override !== undefined ? { ...o, amount: override } : o;
+    });
   }
   const contactById = new Map(ds.contacts.map((c) => [c.id, c]));
   const mapping = getFieldMappings();
@@ -773,13 +860,21 @@ export async function getOrdersData(): Promise<Order[]> {
     .map((o): Order => {
       const contact = (o.contactId ? contactById.get(o.contactId) : undefined) || (o as any).contact;
       const courseName = extractContactCourse(contact, o, mapping);
+      const displayId = `#${o.id.slice(-6).toUpperCase()}`;
+      const overriddenAmount =
+        orderAmountOverrides.get(o.id) ??
+        orderAmountOverrides.get(displayId) ??
+        orderAmountOverrides.get(displayId.replace(/^#/, "")) ??
+        Number(o.monetaryValue || 0);
+
       const order: Order = {
-        id: `#${o.id.slice(-6).toUpperCase()}`,
+        id: displayId,
+        rawId: o.id,
         customer: o.contactName || (contact ? fullName(contact) : "—"),
         email: contact?.email ?? "",
         phone: contact?.phone ?? "",
         date: toISODate(o.createdAt || o.updatedAt),
-        amount: Number(o.monetaryValue || 0),
+        amount: overriddenAmount,
         status: statusMap(o.status),
         items: 1,
       };

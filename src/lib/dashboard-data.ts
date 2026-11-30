@@ -37,6 +37,7 @@ export type OrderStatus = "Pagado" | "Pendiente" | "Reembolsado" | "Fallido";
 
 export interface Order {
   id: string;
+  rawId?: string;
   customer: string;
   email: string;
   phone?: string;

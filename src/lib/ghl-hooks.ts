@@ -1,7 +1,7 @@
 // Hooks de React Query para consumir las funciones de servidor de la subcuenta.
 // Browser-safe: importa solo ghl.functions.ts (wrappers delgados).
 
-import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 
 import {
@@ -12,6 +12,7 @@ import {
   fetchDashboard,
   fetchAdvisorById,
   fetchSourceStatus,
+  saveOrderAmount,
 } from "./ghl.functions";
 
 export const GHL_QUERY_KEYS = {
@@ -103,5 +104,20 @@ export function useSourceStatusQuery() {
     queryFn: fn,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
+  });
+}
+
+export function useUpdateOrderAmountMutation() {
+  const fn = useServerFn(saveOrderAmount);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (variables: { orderId: string; amount: number }) =>
+      fn({ data: variables }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.dashboard });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.customers });
+    },
   });
 }
