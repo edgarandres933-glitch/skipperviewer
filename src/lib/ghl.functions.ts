@@ -13,6 +13,7 @@ import {
   getSourceStatus,
   clearGhlCache,
   updateOrderAmount,
+  updateOrderDetails,
 } from "./ghl.server";
 
 export const fetchLeads = createServerFn({ method: "GET" }).handler(async () => {
@@ -66,4 +67,41 @@ export const saveOrderAmount = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     return updateOrderAmount(data.orderId, data.amount);
+  });
+
+export const saveOrderDetails = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        orderId: z.string(),
+        amount: z.number().min(0).optional(),
+        deposit: z.number().min(0).optional(),
+        course: z.string().optional(),
+        tasks: z
+          .array(
+            z.object({
+              id: z.string(),
+              title: z.string(),
+              dueDate: z.string().optional(),
+              completed: z.boolean().optional(),
+            }),
+          )
+          .optional(),
+        appointments: z
+          .array(
+            z.object({
+              id: z.string(),
+              title: z.string(),
+              date: z.string(),
+              time: z.string().optional(),
+              notes: z.string().optional(),
+            }),
+          )
+          .optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    const { orderId, ...details } = data;
+    return updateOrderDetails(orderId, details);
   });

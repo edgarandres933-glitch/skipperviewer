@@ -327,9 +327,9 @@ export async function fetchPipelines(): Promise<RawPipeline[]> {
   return data.pipelines ?? [];
 }
 
-export async function updateOpportunityAmount(
+export async function updateOpportunityDetails(
   opportunityId: string,
-  monetaryValue: number,
+  updates: { monetaryValue?: number; name?: string },
 ): Promise<{ ok: boolean; opportunity?: any; error?: string }> {
   try {
     const res = await ghlFetch<{ opportunity?: any }>(`/opportunities/${opportunityId}`, {
@@ -337,15 +337,20 @@ export async function updateOpportunityAmount(
       headers: {
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        monetaryValue,
-      }),
+      body: JSON.stringify(updates),
     });
     return { ok: true, opportunity: res.opportunity };
   } catch (err: any) {
     console.error(`[GHL] Error al actualizar oportunidad ${opportunityId} en la API:`, err?.message || err);
     return { ok: false, error: err?.message || "Error al actualizar oportunidad" };
   }
+}
+
+export async function updateOpportunityAmount(
+  opportunityId: string,
+  monetaryValue: number,
+): Promise<{ ok: boolean; opportunity?: any; error?: string }> {
+  return updateOpportunityDetails(opportunityId, { monetaryValue });
 }
 
 /** Utilidad: captura errores de una promesa devolviendo un fallback. */

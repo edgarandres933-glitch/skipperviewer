@@ -11,6 +11,12 @@ import {
   Check,
   X,
   DollarSign,
+  Calendar,
+  CheckSquare,
+  Plus,
+  Trash2,
+  Clock,
+  Sparkles,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -24,8 +30,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { Order, OrderStatus } from "@/lib/dashboard-data";
-import { useOrdersQuery, useUpdateOrderAmountMutation } from "@/lib/ghl-hooks";
+import type { Order, OrderStatus, OrderTask, OrderAppointment } from "@/lib/dashboard-data";
+import { useOrdersQuery, useUpdateOrderDetailsMutation } from "@/lib/ghl-hooks";
 import { useDateRange, inRange } from "@/lib/date-range";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -170,53 +176,148 @@ async function exportOrdersToExcel(
 function OrdersPage() {
   const { range } = useDateRange();
   const { data: orders, isPending } = useOrdersQuery();
-  const updateAmountMutation = useUpdateOrderAmountMutation();
+  const updateDetailsMutation = useUpdateOrderDetailsMutation();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<(typeof statusFilters)[number]>("Todos");
   const [courseFilter, setCourseFilter] = useState("Todos");
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
 
-  // Estado para el modal de edición de importe
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
-  const [newAmountInput, setNewAmountInput] = useState<string>("");
-  const [isSavingAmount, setIsSavingAmount] = useState(false);
+  const [totalAmountInput, setTotalAmountInput] = useState<string>("");
+  const [depositInput, setDepositInput] = useState<string>("");
+  const [selectedCourse, setSelectedCourse] = useState<string>("");
+  const [tasksList, setTasksList] = useState<OrderTask[]>([]);
+  const [appointmentsList, setAppointmentsList] = useState<OrderAppointment[]>([]);
+
+  // Campos para agregar nueva tarea
+  const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newTaskDueDate, setNewTaskDueDate] = useState("");
+
+  // Campos para agregar nueva cita
+  const [newAppTitle, setNewAppTitle] = useState("");
+  const [newAppDate, setNewAppDate] = useState("");
+  const [newAppTime, setNewAppTime] = useState("");
+  const [newAppNotes, setNewAppNotes] = useState("");
+
+  const [activeTab, setActiveTab] = useState<"valores" | "tareas" | "citas">("valores");
+  const [isSavingDetails, setIsSavingDetails] = useState(false);
+
+  // Cálculo dinámico automático del saldo: Total - Abono
+  const parsedTotal = parseFloat(totalAmountInput.replace(",", ".")) || 0;
+  const parsedDeposit = parseFloat(depositInput.replace(",", ".")) || 0;
+  const calculatedSaldo = Math.max(0, parsedTotal - parsedDeposit);
 
   function openEditModal(order: Order) {
     setEditingOrder(order);
-    setNewAmountInput(order.amount.toString());
+    const orderTotal = order.amount ?? 0;
+    const orderDeposit = order.deposit !== undefined ? order.deposit : orderTotal;
+    setTotalAmountInput(orderTotal.toString());
+    setDepositInput(orderDeposit.toString());
+    setSelectedCourse(order.course || "");
+    setTasksList(order.tasks ? [...order.tasks] : []);
+    setAppointmentsList(order.appointments ? [...order.appointments] : []);
+    setActiveTab("valores");
+    setNewTaskTitle("");
+    setNewTaskDueDate("");
+    setNewAppTitle("");
+    setNewAppDate("");
+    setNewAppTime("");
+    setNewAppNotes("");
   }
 
   function closeEditModal() {
     setEditingOrder(null);
-    setNewAmountInput("");
-    setIsSavingAmount(false);
+    setTotalAmountInput("");
+    setDepositInput("");
+    setSelectedCourse("");
+    setTasksList([]);
+    setAppointmentsList([]);
+    setIsSavingDetails(false);
   }
 
-  async function handleSaveAmount(e?: React.FormEvent) {
+  function handleAddTask() {
+    if (!newTaskTitle.trim()) {
+      toast.error("Ingresa una descripción para la tarea.");
+      return;
+    }
+    const task: OrderTask = {
+      id: `task-${Date.now()}`,
+      title: newTaskTitle.trim(),
+      dueDate: newTaskDueDate || undefined,
+      completed: false,
+    };
+    setTasksList((prev) => [...prev, task]);
+    setNewTaskTitle("");
+    setNewTaskDueDate("");
+    toast.info("Tarea agregada a la lista.");
+  }
+
+  function handleRemoveTask(id: string) {
+    setTasksList((prev) => prev.filter((t) => t.id !== id));
+  }
+
+  function handleToggleTask(id: string) {
+    setTasksList((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t)),
+    );
+  }
+
+  function handleAddAppointment() {
+    if (!newAppTitle.trim() || !newAppDate) {
+      toast.error("Por favor completa el título y la fecha de la cita.");
+      return;
+    }
+    const app: OrderAppointment = {
+      id: `app-${Date.now()}`,
+      title: newAppTitle.trim(),
+      date: newAppDate,
+      time: newAppTime || undefined,
+      notes: newAppNotes.trim() || undefined,
+    };
+    setAppointmentsList((prev) => [...prev, app]);
+    setNewAppTitle("");
+    setNewAppDate("");
+    setNewAppTime("");
+    setNewAppNotes("");
+    toast.info("Cita agregada a la lista.");
+  }
+
+  function handleRemoveAppointment(id: string) {
+    setAppointmentsList((prev) => prev.filter((a) => a.id !== id));
+  }
+
+  async function handleSaveOrder(e?: React.FormEvent) {
     if (e) e.preventDefault();
     if (!editingOrder) return;
 
-    const parsed = parseFloat(newAmountInput.replace(",", "."));
-    if (isNaN(parsed) || parsed < 0) {
-      toast.error("Por favor ingresa un importe válido (mayor o igual a 0).");
+    if (isNaN(parsedTotal) || parsedTotal < 0) {
+      toast.error("Por favor ingresa un importe total válido.");
+      return;
+    }
+    if (isNaN(parsedDeposit) || parsedDeposit < 0) {
+      toast.error("Por favor ingresa un abono válido.");
       return;
     }
 
-    setIsSavingAmount(true);
+    setIsSavingDetails(true);
     try {
       const targetId = editingOrder.rawId || editingOrder.id;
-      await updateAmountMutation.mutateAsync({
+      await updateDetailsMutation.mutateAsync({
         orderId: targetId,
-        amount: parsed,
+        amount: parsedTotal,
+        deposit: parsedDeposit,
+        course: selectedCourse.trim() || undefined,
+        tasks: tasksList,
+        appointments: appointmentsList,
       });
-      toast.success(`Importe actualizado a $${parsed.toFixed(2)} para ${editingOrder.customer}.`);
+      toast.success(`Datos actualizados correctamente para ${editingOrder.customer}.`);
       closeEditModal();
     } catch (err: any) {
       console.error(err);
-      toast.error(err?.message || "No se pudo actualizar el importe.");
+      toast.error(err?.message || "No se pudieron actualizar los datos del pedido.");
     } finally {
-      setIsSavingAmount(false);
+      setIsSavingDetails(false);
     }
   }
 
@@ -365,7 +466,9 @@ function OrdersPage() {
                 <th className="px-4 py-3 font-medium">Cliente</th>
                 <th className="px-4 py-3 font-medium">Curso / Programa</th>
                 <th className="px-4 py-3 font-medium">Fecha</th>
-                <th className="px-4 py-3 font-medium">Importe</th>
+                <th className="px-4 py-3 font-medium">Total</th>
+                <th className="px-4 py-3 font-medium">Abono</th>
+                <th className="px-4 py-3 font-medium">Saldo</th>
                 <th className="px-4 py-3 font-medium">Estado</th>
                 <th className="px-4 py-3 font-medium text-center">Acciones</th>
               </tr>
@@ -374,7 +477,7 @@ function OrdersPage() {
               {isPending ? (
                 <tr>
                   <td
-                    colSpan={7}
+                    colSpan={9}
                     className="px-4 py-16 text-center text-sm text-muted-foreground"
                   >
                     <div className="flex items-center justify-center gap-2">
@@ -388,6 +491,10 @@ function OrdersPage() {
                   {pageItems.map((o) => {
                     const rawCourse = ((o as any).course as string | undefined)?.trim();
                     const validCourse = rawCourse && !isStudentName(rawCourse, customerNamesSet) ? rawCourse : null;
+                    const orderDeposit = o.deposit !== undefined ? o.deposit : o.amount;
+                    const orderSaldo = o.saldo !== undefined ? o.saldo : Math.max(0, o.amount - orderDeposit);
+                    const taskCount = o.tasks?.length ?? 0;
+                    const appointmentCount = o.appointments?.length ?? 0;
 
                     return (
                       <tr
@@ -405,10 +512,23 @@ function OrdersPage() {
                           {validCourse || <span className="italic opacity-50">—</span>}
                         </td>
                         <td className="px-4 py-3 text-muted-foreground">{o.date}</td>
+                        <td className="px-4 py-3 font-semibold text-foreground">
+                          ${o.amount.toFixed(2)}
+                        </td>
+                        <td className="px-4 py-3 font-medium text-emerald-600 dark:text-emerald-400">
+                          ${orderDeposit.toFixed(2)}
+                        </td>
                         <td className="px-4 py-3">
-                          <div className="flex items-center gap-1.5 font-semibold text-foreground">
-                            <span>${o.amount.toFixed(2)}</span>
-                          </div>
+                          <span
+                            className={cn(
+                              "font-medium",
+                              orderSaldo > 0
+                                ? "text-amber-600 dark:text-amber-400"
+                                : "text-muted-foreground",
+                            )}
+                          >
+                            ${orderSaldo.toFixed(2)}
+                          </span>
                         </td>
                         <td className="px-4 py-3">
                           <StatusBadge status={o.status} />
@@ -417,12 +537,17 @@ function OrdersPage() {
                           <Button
                             variant="outline"
                             size="sm"
-                            className="h-7 px-2.5 text-xs gap-1.5 font-medium hover:border-primary/50 hover:bg-primary/10 hover:text-primary transition-all cursor-pointer"
+                            className="h-7 px-2.5 text-xs gap-1.5 font-medium hover:border-primary/50 hover:bg-primary/10 hover:text-primary transition-all cursor-pointer relative"
                             onClick={() => openEditModal(o)}
-                            title="Editar importe de este pedido / lead"
+                            title="Editar valores, curso, citas y tareas de este pedido"
                           >
                             <Pencil className="size-3 text-primary" />
-                            <span>Editar importe</span>
+                            <span>Editar</span>
+                            {(taskCount > 0 || appointmentCount > 0) && (
+                              <span className="ml-1 inline-flex items-center justify-center rounded-full bg-primary/20 text-primary text-[10px] px-1.5 font-bold">
+                                {taskCount + appointmentCount}
+                              </span>
+                            )}
                           </Button>
                         </td>
                       </tr>
@@ -431,7 +556,7 @@ function OrdersPage() {
                   {pageItems.length === 0 && (
                     <tr>
                       <td
-                        colSpan={7}
+                        colSpan={9}
                         className="px-4 py-12 text-center text-sm text-muted-foreground"
                       >
                         Ningún pedido coincide con tu búsqueda en este rango de fechas.
@@ -472,88 +597,382 @@ function OrdersPage() {
         </div>
       </div>
 
-      {/* Modal / Diálogo para Editar Importe */}
+      {/* Modal / Diálogo para Editar Detalles del Pedido */}
       <Dialog open={!!editingOrder} onOpenChange={(open) => !open && closeEditModal()}>
-        <DialogContent className="sm:max-w-[425px]">
+        <DialogContent className="sm:max-w-[620px] max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <DollarSign className="size-5 text-primary" />
-              <span>Editar Importe del Pedido</span>
+              <Pencil className="size-5 text-primary" />
+              <span>Gestionar y Editar Pedido</span>
             </DialogTitle>
             <DialogDescription>
-              Modifica el valor facturado o abonado para este cliente. El cambio se registrará inmediatamente en el sistema.
+              Modifica los importes, curso, tareas de seguimiento y agenda de citas para este pedido.
             </DialogDescription>
           </DialogHeader>
 
           {editingOrder && (
-            <form onSubmit={handleSaveAmount} className="space-y-4 py-2">
-              <div className="rounded-lg border border-border/80 bg-muted/40 p-3 space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Pedido:</span>
+            <form onSubmit={handleSaveOrder} className="space-y-4 py-1">
+              {/* Resumen del lead/pedido */}
+              <div className="rounded-lg border border-border/80 bg-muted/40 p-3 grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                <div>
+                  <span className="text-muted-foreground block text-[10px] uppercase font-semibold">Pedido</span>
                   <span className="font-mono font-medium text-foreground">{editingOrder.id}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Cliente / Lead:</span>
-                  <span className="font-semibold text-foreground">{editingOrder.customer}</span>
+                <div>
+                  <span className="text-muted-foreground block text-[10px] uppercase font-semibold">Cliente</span>
+                  <span className="font-semibold text-foreground truncate block">{editingOrder.customer}</span>
                 </div>
-                {editingOrder.course && (
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Curso:</span>
-                    <span className="text-foreground">{editingOrder.course}</span>
-                  </div>
-                )}
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Importe actual:</span>
-                  <span className="font-bold text-primary">${editingOrder.amount.toFixed(2)}</span>
+                <div>
+                  <span className="text-muted-foreground block text-[10px] uppercase font-semibold">Fecha</span>
+                  <span className="text-foreground">{editingOrder.date}</span>
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <label htmlFor="order-amount-input" className="text-xs font-semibold text-foreground">
-                  Nuevo Importe ($ USD)
-                </label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-bold text-muted-foreground">
-                    $
-                  </span>
-                  <input
-                    id="order-amount-input"
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    autoFocus
-                    required
-                    value={newAmountInput}
-                    onChange={(e) => setNewAmountInput(e.target.value)}
-                    placeholder="0.00"
-                    className="h-10 w-full rounded-lg border border-input bg-background pl-8 pr-3 text-sm font-semibold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                  />
-                </div>
-                <p className="text-[11px] text-muted-foreground">
-                  Ingresa el valor numérico en dólares. Ejemplo: 147.00
-                </p>
+              {/* Pestañas de navegación interna en el modal */}
+              <div className="flex border-b border-border text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("valores")}
+                  className={cn(
+                    "flex items-center gap-1.5 px-3 py-2 border-b-2 transition-colors",
+                    activeTab === "valores"
+                      ? "border-primary text-primary font-semibold"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <DollarSign className="size-3.5" />
+                  <span>Importes y Curso</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("tareas")}
+                  className={cn(
+                    "flex items-center gap-1.5 px-3 py-2 border-b-2 transition-colors",
+                    activeTab === "tareas"
+                      ? "border-primary text-primary font-semibold"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <CheckSquare className="size-3.5" />
+                  <span>Tareas ({tasksList.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("citas")}
+                  className={cn(
+                    "flex items-center gap-1.5 px-3 py-2 border-b-2 transition-colors",
+                    activeTab === "citas"
+                      ? "border-primary text-primary font-semibold"
+                      : "border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Calendar className="size-3.5" />
+                  <span>Citas ({appointmentsList.length})</span>
+                </button>
               </div>
+
+              {/* Tab 1: Importes y Curso */}
+              {activeTab === "valores" && (
+                <div className="space-y-4 pt-1">
+                  {/* Selector / Edición del Curso */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                      <BookOpen className="size-3.5 text-primary" />
+                      <span>Curso / Programa Asignado</span>
+                    </label>
+                    <div className="flex gap-2">
+                      <select
+                        value={selectedCourse}
+                        onChange={(e) => setSelectedCourse(e.target.value)}
+                        className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                      >
+                        <option value="">Selecciona o escribe un curso...</option>
+                        {availableCourses.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <input
+                      type="text"
+                      value={selectedCourse}
+                      onChange={(e) => setSelectedCourse(e.target.value)}
+                      placeholder="O escribe un nombre personalizado de curso / taller"
+                      className="h-8 w-full rounded-md border border-input/60 bg-muted/20 px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    />
+                  </div>
+
+                  {/* Los 3 Campos Financieros: Total, Abono y Saldo Automático */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-lg border border-border/80 bg-muted/20 p-3">
+                    {/* Campo 1: Valor Total */}
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-foreground">
+                        Valor Total ($ USD)
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">
+                          $
+                        </span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          required
+                          value={totalAmountInput}
+                          onChange={(e) => setTotalAmountInput(e.target.value)}
+                          placeholder="0.00"
+                          className="h-9 w-full rounded-md border border-input bg-background pl-6 pr-2 text-xs font-semibold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                        />
+                      </div>
+                      <p className="text-[10px] text-muted-foreground">Precio pactado</p>
+                    </div>
+
+                    {/* Campo 2: Abono */}
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-semibold text-foreground">
+                        Abono ($ USD)
+                      </label>
+                      <div className="relative">
+                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">
+                          $
+                        </span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          required
+                          value={depositInput}
+                          onChange={(e) => setDepositInput(e.target.value)}
+                          placeholder="0.00"
+                          className="h-9 w-full rounded-md border border-input bg-background pl-6 pr-2 text-xs font-semibold text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                        />
+                      </div>
+                      <p className="text-[10px] text-muted-foreground">Monto ya pagado</p>
+                    </div>
+
+                    {/* Campo 3: Saldo (Automático) */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold text-foreground">
+                          Saldo Restante
+                        </label>
+                        <span className="text-[9px] uppercase font-bold text-primary bg-primary/10 px-1 rounded">
+                          Automático
+                        </span>
+                      </div>
+                      <div className="relative">
+                        <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-muted-foreground">
+                          $
+                        </span>
+                        <input
+                          type="text"
+                          readOnly
+                          value={calculatedSaldo.toFixed(2)}
+                          className={cn(
+                            "h-9 w-full rounded-md border border-input/60 bg-muted/50 pl-6 pr-2 text-xs font-bold select-none cursor-not-allowed",
+                            calculatedSaldo > 0
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-emerald-600 dark:text-emerald-400",
+                          )}
+                        />
+                      </div>
+                      <p className="text-[10px] text-muted-foreground">
+                        {calculatedSaldo === 0 ? "Completamente pagado" : "Pendiente de cobro"}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 2: Tareas */}
+              {activeTab === "tareas" && (
+                <div className="space-y-3 pt-1">
+                  {/* Formulario rápido para nueva tarea */}
+                  <div className="rounded-lg border border-border/80 bg-muted/20 p-3 space-y-2">
+                    <p className="text-xs font-semibold text-foreground">Agregar nueva tarea</p>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={newTaskTitle}
+                        onChange={(e) => setNewTaskTitle(e.target.value)}
+                        placeholder="Ej: Enviar enlace de acceso a clases"
+                        className="h-8 flex-1 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                      />
+                      <input
+                        type="date"
+                        value={newTaskDueDate}
+                        onChange={(e) => setNewTaskDueDate(e.target.value)}
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleAddTask}
+                        className="h-8 text-xs gap-1"
+                      >
+                        <Plus className="size-3.5" />
+                        <span>Añadir</span>
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Lista de tareas */}
+                  <div className="space-y-1.5 max-h-[220px] overflow-y-auto">
+                    {tasksList.length === 0 ? (
+                      <p className="text-xs text-center py-6 text-muted-foreground italic">
+                        No hay tareas pendientes registradas para este pedido.
+                      </p>
+                    ) : (
+                      tasksList.map((t) => (
+                        <div
+                          key={t.id}
+                          className="flex items-center justify-between gap-2 rounded-md border border-border/60 bg-card p-2 text-xs transition-colors hover:bg-muted/30"
+                        >
+                          <div className="flex items-center gap-2 flex-1 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={!!t.completed}
+                              onChange={() => handleToggleTask(t.id)}
+                              className="size-4 rounded border-input text-primary focus:ring-primary cursor-pointer"
+                            />
+                            <span
+                              className={cn(
+                                "truncate",
+                                t.completed && "line-through text-muted-foreground",
+                              )}
+                            >
+                              {t.title}
+                            </span>
+                          </div>
+                          {t.dueDate && (
+                            <span className="text-[10px] text-muted-foreground shrink-0 bg-muted px-1.5 py-0.5 rounded flex items-center gap-1">
+                              <Clock className="size-2.5" />
+                              {t.dueDate}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTask(t.id)}
+                            className="text-muted-foreground hover:text-destructive transition-colors p-1"
+                            title="Eliminar tarea"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 3: Citas */}
+              {activeTab === "citas" && (
+                <div className="space-y-3 pt-1">
+                  {/* Formulario para nueva cita */}
+                  <div className="rounded-lg border border-border/80 bg-muted/20 p-3 space-y-2">
+                    <p className="text-xs font-semibold text-foreground">Programar nueva cita</p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={newAppTitle}
+                        onChange={(e) => setNewAppTitle(e.target.value)}
+                        placeholder="Ej: Llamada de inducción"
+                        className="h-8 col-span-1 sm:col-span-3 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                      />
+                      <input
+                        type="date"
+                        value={newAppDate}
+                        onChange={(e) => setNewAppDate(e.target.value)}
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                      />
+                      <input
+                        type="time"
+                        value={newAppTime}
+                        onChange={(e) => setNewAppTime(e.target.value)}
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleAddAppointment}
+                        className="h-8 text-xs gap-1"
+                      >
+                        <Plus className="size-3.5" />
+                        <span>Añadir cita</span>
+                      </Button>
+                    </div>
+                    <input
+                      type="text"
+                      value={newAppNotes}
+                      onChange={(e) => setNewAppNotes(e.target.value)}
+                      placeholder="Notas adicionales (opcional): Zoom, temario, etc."
+                      className="h-7 w-full rounded-md border border-input/60 bg-muted/20 px-2.5 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    />
+                  </div>
+
+                  {/* Lista de citas */}
+                  <div className="space-y-1.5 max-h-[220px] overflow-y-auto">
+                    {appointmentsList.length === 0 ? (
+                      <p className="text-xs text-center py-6 text-muted-foreground italic">
+                        No hay citas programadas para este cliente.
+                      </p>
+                    ) : (
+                      appointmentsList.map((a) => (
+                        <div
+                          key={a.id}
+                          className="flex items-start justify-between gap-2 rounded-md border border-border/60 bg-card p-2.5 text-xs transition-colors hover:bg-muted/30"
+                        >
+                          <div className="space-y-0.5 flex-1 min-w-0">
+                            <p className="font-semibold text-foreground flex items-center gap-1.5">
+                              <Calendar className="size-3 text-primary" />
+                              <span className="truncate">{a.title}</span>
+                            </p>
+                            <p className="text-[11px] text-muted-foreground flex items-center gap-2">
+                              <span>📅 {a.date}</span>
+                              {a.time && <span>⏰ {a.time}</span>}
+                            </p>
+                            {a.notes && (
+                              <p className="text-[11px] text-muted-foreground/80 italic mt-0.5">
+                                {a.notes}
+                              </p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAppointment(a.id)}
+                            className="text-muted-foreground hover:text-destructive transition-colors p-1"
+                            title="Eliminar cita"
+                          >
+                            <Trash2 className="size-3.5" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
 
               <DialogFooter className="pt-2">
                 <Button
                   type="button"
                   variant="outline"
                   onClick={closeEditModal}
-                  disabled={isSavingAmount}
+                  disabled={isSavingDetails}
                 >
                   Cancelar
                 </Button>
                 <Button
                   type="submit"
-                  disabled={isSavingAmount}
+                  disabled={isSavingDetails}
                   className="gap-1.5"
                 >
-                  {isSavingAmount ? (
+                  {isSavingDetails ? (
                     <Loader2 className="size-4 animate-spin" />
                   ) : (
                     <Check className="size-4" />
                   )}
-                  {isSavingAmount ? "Guardando..." : "Guardar importe"}
+                  {isSavingDetails ? "Guardando..." : "Guardar cambios"}
                 </Button>
               </DialogFooter>
             </form>

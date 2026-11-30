@@ -35,6 +35,21 @@ export const categoryShare = [
 
 export type OrderStatus = "Pagado" | "Pendiente" | "Reembolsado" | "Fallido";
 
+export interface OrderTask {
+  id: string;
+  title: string;
+  dueDate?: string;
+  completed?: boolean;
+}
+
+export interface OrderAppointment {
+  id: string;
+  title: string;
+  date: string;
+  time?: string;
+  notes?: string;
+}
+
 export interface Order {
   id: string;
   rawId?: string;
@@ -43,10 +58,14 @@ export interface Order {
   phone?: string;
   date: string;
   amount: number;
+  deposit?: number;
+  saldo?: number;
   status: OrderStatus;
   items: number;
   /** Nombre del curso / oportunidad */
   course?: string;
+  tasks?: OrderTask[];
+  appointments?: OrderAppointment[];
 }
 
 export const orders: Order[] = [

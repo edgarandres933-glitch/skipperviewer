@@ -40,6 +40,8 @@ import {
   type Order,
   type OrderStatus,
   type CourseSchedule,
+  type OrderTask,
+  type OrderAppointment,
 } from "./dashboard-data";
 import { getFieldMappings } from "./field-mapping.server";
 import { type FieldMapping } from "./field-mapping";
@@ -752,36 +754,46 @@ export function extractContactCourse(
 }
 
 // ---------------------------------------------------------------------------
-// Almacenamiento local de importes editados (overrides)
+// Almacenamiento local de pedidos editados (importes, abono, curso, citas, tareas)
 // ---------------------------------------------------------------------------
-const orderAmountOverrides = new Map<string, number>();
+export interface OrderOverrideData {
+  amount?: number;
+  deposit?: number;
+  course?: string;
+  tasks?: OrderTask[];
+  appointments?: OrderAppointment[];
+}
+
+const orderOverridesMap = new Map<string, OrderOverrideData>();
 
 function getAmountOverridesFilePath(): string {
   return path.resolve(process.cwd(), ".order-amount-overrides.json");
 }
 
-function loadAmountOverrides(): Map<string, number> {
+function loadAmountOverrides(): Map<string, OrderOverrideData> {
   try {
     const p = getAmountOverridesFilePath();
     if (fs.existsSync(p)) {
       const data = JSON.parse(fs.readFileSync(p, "utf-8"));
       for (const [k, v] of Object.entries(data)) {
         if (typeof v === "number") {
-          orderAmountOverrides.set(k, v);
+          orderOverridesMap.set(k, { amount: v });
+        } else if (v && typeof v === "object") {
+          orderOverridesMap.set(k, v as OrderOverrideData);
         }
       }
     }
   } catch (err) {
     console.warn("No se pudo cargar .order-amount-overrides.json:", err);
   }
-  return orderAmountOverrides;
+  return orderOverridesMap;
 }
 
 function saveAmountOverrides() {
   try {
     const p = getAmountOverridesFilePath();
-    const obj: Record<string, number> = {};
-    for (const [k, v] of orderAmountOverrides.entries()) {
+    const obj: Record<string, OrderOverrideData> = {};
+    for (const [k, v] of orderOverridesMap.entries()) {
       obj[k] = v;
     }
     fs.writeFileSync(p, JSON.stringify(obj, null, 2), "utf-8");
@@ -793,10 +805,16 @@ function saveAmountOverrides() {
 // Cargar al inicio
 loadAmountOverrides();
 
-export async function updateOrderAmount(
+export async function updateOrderDetails(
   orderIdOrRawId: string,
-  newAmount: number,
-): Promise<{ ok: boolean; amount: number; message?: string }> {
+  details: {
+    amount?: number;
+    deposit?: number;
+    course?: string;
+    tasks?: OrderTask[];
+    appointments?: OrderAppointment[];
+  },
+): Promise<{ ok: boolean; data: OrderOverrideData; message?: string }> {
   loadAmountOverrides();
   const ds = await getDataset();
 
@@ -810,25 +828,46 @@ export async function updateOrderAmount(
   );
 
   const key = targetOpp ? targetOpp.id : orderIdOrRawId;
-  orderAmountOverrides.set(key, newAmount);
-  // También guardar por id normalizado por si acaso
-  orderAmountOverrides.set(orderIdOrRawId, newAmount);
+  const existing = orderOverridesMap.get(key) || orderOverridesMap.get(orderIdOrRawId) || {};
+  const updated: OrderOverrideData = {
+    ...existing,
+    ...(details.amount !== undefined ? { amount: details.amount } : {}),
+    ...(details.deposit !== undefined ? { deposit: details.deposit } : {}),
+    ...(details.course !== undefined ? { course: details.course } : {}),
+    ...(details.tasks !== undefined ? { tasks: details.tasks } : {}),
+    ...(details.appointments !== undefined ? { appointments: details.appointments } : {}),
+  };
+
+  orderOverridesMap.set(key, updated);
+  orderOverridesMap.set(orderIdOrRawId, updated);
   if (targetOpp) {
-    orderAmountOverrides.set(`#${targetOpp.id.slice(-6).toUpperCase()}`, newAmount);
-    targetOpp.monetaryValue = newAmount;
+    orderOverridesMap.set(`#${targetOpp.id.slice(-6).toUpperCase()}`, updated);
+    if (details.amount !== undefined) targetOpp.monetaryValue = details.amount;
+    if (details.course) targetOpp.name = `${details.course} - ${targetOpp.contactName || "Venta"}`;
   }
   saveAmountOverrides();
 
   // Si encontramos la oportunidad en la subcuenta de GHL, intentar sincronizar con la API remota
   if (targetOpp) {
     try {
-      await updateOpportunityAmount(targetOpp.id, newAmount);
+      const updatesPayload: any = {};
+      if (details.amount !== undefined) updatesPayload.monetaryValue = details.amount;
+      if (details.course) updatesPayload.name = `${details.course} - ${targetOpp.contactName || "Venta"}`;
+      await updateOpportunityDetails(targetOpp.id, updatesPayload);
     } catch (e) {
       console.warn("Sincronización remota con GHL falló o es de solo lectura, override local aplicado.");
     }
   }
 
-  return { ok: true, amount: newAmount };
+  return { ok: true, data: updated };
+}
+
+export async function updateOrderAmount(
+  orderIdOrRawId: string,
+  newAmount: number,
+): Promise<{ ok: boolean; amount: number; message?: string }> {
+  const res = await updateOrderDetails(orderIdOrRawId, { amount: newAmount });
+  return { ok: res.ok, amount: res.data.amount ?? newAmount };
 }
 
 export async function getOrdersData(): Promise<Order[]> {
@@ -836,8 +875,19 @@ export async function getOrdersData(): Promise<Order[]> {
   const ds = await getDataset();
   if (ds.opportunities.length === 0) {
     return mockOrders.map((o) => {
-      const override = orderAmountOverrides.get(o.id) ?? orderAmountOverrides.get(o.id.replace(/^#/, ""));
-      return override !== undefined ? { ...o, amount: override } : o;
+      const override = orderOverridesMap.get(o.id) ?? orderOverridesMap.get(o.id.replace(/^#/, ""));
+      const amount = override?.amount !== undefined ? override.amount : o.amount;
+      const deposit = override?.deposit !== undefined ? override.deposit : amount;
+      const saldo = Math.max(0, amount - deposit);
+      return {
+        ...o,
+        amount,
+        deposit,
+        saldo,
+        course: override?.course || o.course,
+        tasks: override?.tasks || o.tasks || [],
+        appointments: override?.appointments || o.appointments || [],
+      };
     });
   }
   const contactById = new Map(ds.contacts.map((c) => [c.id, c]));
@@ -859,13 +909,38 @@ export async function getOrdersData(): Promise<Order[]> {
   return salesOpps
     .map((o): Order => {
       const contact = (o.contactId ? contactById.get(o.contactId) : undefined) || (o as any).contact;
-      const courseName = extractContactCourse(contact, o, mapping);
+      const naturalCourseName = extractContactCourse(contact, o, mapping);
       const displayId = `#${o.id.slice(-6).toUpperCase()}`;
-      const overriddenAmount =
-        orderAmountOverrides.get(o.id) ??
-        orderAmountOverrides.get(displayId) ??
-        orderAmountOverrides.get(displayId.replace(/^#/, "")) ??
-        Number(o.monetaryValue || 0);
+
+      const override =
+        orderOverridesMap.get(o.id) ??
+        orderOverridesMap.get(displayId) ??
+        orderOverridesMap.get(displayId.replace(/^#/, ""));
+
+      // Resolver abono y saldo natural desde el contacto/oportunidad
+      let naturalDeposit = 0;
+      let naturalSaldo = 0;
+      if (contact) {
+        const resolved = resolveCourseAndPayment(contact, o, mapping);
+        naturalDeposit = resolved.deposit;
+        naturalSaldo = resolved.saldo;
+      }
+
+      const totalAmount =
+        override?.amount !== undefined
+          ? override.amount
+          : Number(o.monetaryValue || 0);
+
+      const deposit =
+        override?.deposit !== undefined
+          ? override.deposit
+          : naturalDeposit > 0
+            ? naturalDeposit
+            : totalAmount;
+
+      const saldo = Math.max(0, totalAmount - deposit);
+
+      const finalCourse = override?.course || naturalCourseName;
 
       const order: Order = {
         id: displayId,
@@ -874,11 +949,15 @@ export async function getOrdersData(): Promise<Order[]> {
         email: contact?.email ?? "",
         phone: contact?.phone ?? "",
         date: toISODate(o.createdAt || o.updatedAt),
-        amount: overriddenAmount,
+        amount: totalAmount,
+        deposit,
+        saldo,
         status: statusMap(o.status),
         items: 1,
+        tasks: override?.tasks ?? [],
+        appointments: override?.appointments ?? [],
       };
-      if (courseName) order.course = courseName;
+      if (finalCourse) order.course = finalCourse;
       return order;
     })
     .filter((o) => o.date)

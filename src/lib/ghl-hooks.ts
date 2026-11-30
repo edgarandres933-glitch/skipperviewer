@@ -13,6 +13,7 @@ import {
   fetchAdvisorById,
   fetchSourceStatus,
   saveOrderAmount,
+  saveOrderDetails,
 } from "./ghl.functions";
 
 export const GHL_QUERY_KEYS = {
@@ -114,6 +115,27 @@ export function useUpdateOrderAmountMutation() {
   return useMutation({
     mutationFn: (variables: { orderId: string; amount: number }) =>
       fn({ data: variables }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.dashboard });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.customers });
+    },
+  });
+}
+
+export function useUpdateOrderDetailsMutation() {
+  const fn = useServerFn(saveOrderDetails);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (variables: {
+      orderId: string;
+      amount?: number;
+      deposit?: number;
+      course?: string;
+      tasks?: any[];
+      appointments?: any[];
+    }) => fn({ data: variables }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.dashboard });
