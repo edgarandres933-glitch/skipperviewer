@@ -329,7 +329,7 @@ export async function fetchPipelines(): Promise<RawPipeline[]> {
 
 export async function updateOpportunityDetails(
   opportunityId: string,
-  updates: { monetaryValue?: number; name?: string },
+  updates: { monetaryValue?: number; name?: string; assignedTo?: string | null },
 ): Promise<{ ok: boolean; opportunity?: any; error?: string }> {
   try {
     const res = await ghlFetch<{ opportunity?: any }>(`/opportunities/${opportunityId}`, {

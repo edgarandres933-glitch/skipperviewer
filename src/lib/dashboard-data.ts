@@ -64,6 +64,9 @@ export interface Order {
   items: number;
   /** Nombre del curso / oportunidad */
   course?: string;
+  /** Asesor o responsable asignado */
+  advisor?: string;
+  advisorId?: string;
   tasks?: OrderTask[];
   appointments?: OrderAppointment[];
 }

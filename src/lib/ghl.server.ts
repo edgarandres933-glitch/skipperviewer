@@ -760,6 +760,8 @@ export interface OrderOverrideData {
   amount?: number;
   deposit?: number;
   course?: string;
+  advisor?: string;
+  advisorId?: string;
   tasks?: OrderTask[];
   appointments?: OrderAppointment[];
 }
@@ -811,6 +813,8 @@ export async function updateOrderDetails(
     amount?: number;
     deposit?: number;
     course?: string;
+    advisor?: string;
+    advisorId?: string;
     tasks?: OrderTask[];
     appointments?: OrderAppointment[];
   },
@@ -834,6 +838,8 @@ export async function updateOrderDetails(
     ...(details.amount !== undefined ? { amount: details.amount } : {}),
     ...(details.deposit !== undefined ? { deposit: details.deposit } : {}),
     ...(details.course !== undefined ? { course: details.course } : {}),
+    ...(details.advisor !== undefined ? { advisor: details.advisor } : {}),
+    ...(details.advisorId !== undefined ? { advisorId: details.advisorId } : {}),
     ...(details.tasks !== undefined ? { tasks: details.tasks } : {}),
     ...(details.appointments !== undefined ? { appointments: details.appointments } : {}),
   };
@@ -844,6 +850,7 @@ export async function updateOrderDetails(
     orderOverridesMap.set(`#${targetOpp.id.slice(-6).toUpperCase()}`, updated);
     if (details.amount !== undefined) targetOpp.monetaryValue = details.amount;
     if (details.course) targetOpp.name = `${details.course} - ${targetOpp.contactName || "Venta"}`;
+    if (details.advisorId !== undefined) targetOpp.assignedTo = details.advisorId || null;
   }
   saveAmountOverrides();
 
@@ -853,6 +860,7 @@ export async function updateOrderDetails(
       const updatesPayload: any = {};
       if (details.amount !== undefined) updatesPayload.monetaryValue = details.amount;
       if (details.course) updatesPayload.name = `${details.course} - ${targetOpp.contactName || "Venta"}`;
+      if (details.advisorId !== undefined) updatesPayload.assignedTo = details.advisorId || null;
       await updateOpportunityDetails(targetOpp.id, updatesPayload);
     } catch (e) {
       console.warn("Sincronización remota con GHL falló o es de solo lectura, override local aplicado.");
@@ -885,12 +893,15 @@ export async function getOrdersData(): Promise<Order[]> {
         deposit,
         saldo,
         course: override?.course || o.course,
+        advisor: override?.advisor || o.advisor,
+        advisorId: override?.advisorId || o.advisorId,
         tasks: override?.tasks || o.tasks || [],
         appointments: override?.appointments || o.appointments || [],
       };
     });
   }
   const contactById = new Map(ds.contacts.map((c) => [c.id, c]));
+  const userNames = new Map(ds.users.map((u) => [u.id, u.name || u.email || "Sin asignar"]));
   const mapping = getFieldMappings();
 
   const salesOpps = ds.salesPipelineId
@@ -942,6 +953,20 @@ export async function getOrdersData(): Promise<Order[]> {
 
       const finalCourse = override?.course || naturalCourseName;
 
+      // Resolver asesor asignado (override o natural de oportunidad/contacto)
+      const ownerRaw = findField(contact?.customFields, mapping, "owner", [
+        "propietario",
+        "asesor",
+        "responsable",
+      ]);
+      const naturalAssignedId = o.assignedTo ?? contact?.assignedTo ?? null;
+      const naturalAdvisorName =
+        ownerRaw ||
+        (naturalAssignedId ? (userNames.get(naturalAssignedId) ?? "Sin asignar") : "Sin asignar");
+
+      const finalAdvisor = override?.advisor || naturalAdvisorName;
+      const finalAdvisorId = override?.advisorId ?? naturalAssignedId;
+
       const order: Order = {
         id: displayId,
         rawId: o.id,
@@ -954,6 +979,8 @@ export async function getOrdersData(): Promise<Order[]> {
         saldo,
         status: statusMap(o.status),
         items: 1,
+        advisor: finalAdvisor,
+        advisorId: finalAdvisorId ?? undefined,
         tasks: override?.tasks ?? [],
         appointments: override?.appointments ?? [],
       };

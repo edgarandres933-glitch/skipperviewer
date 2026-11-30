@@ -17,6 +17,7 @@ import {
   Trash2,
   Clock,
   Sparkles,
+  UserCheck,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -31,7 +32,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Order, OrderStatus, OrderTask, OrderAppointment } from "@/lib/dashboard-data";
-import { useOrdersQuery, useUpdateOrderDetailsMutation } from "@/lib/ghl-hooks";
+import { useOrdersQuery, useAdvisorsQuery, useUpdateOrderDetailsMutation } from "@/lib/ghl-hooks";
 import { useDateRange, inRange } from "@/lib/date-range";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -176,10 +177,12 @@ async function exportOrdersToExcel(
 function OrdersPage() {
   const { range } = useDateRange();
   const { data: orders, isPending } = useOrdersQuery();
+  const { data: advisors } = useAdvisorsQuery();
   const updateDetailsMutation = useUpdateOrderDetailsMutation();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<(typeof statusFilters)[number]>("Todos");
   const [courseFilter, setCourseFilter] = useState("Todos");
+  const [advisorFilter, setAdvisorFilter] = useState("Todos");
   const [page, setPage] = useState(1);
   const [exporting, setExporting] = useState(false);
 
@@ -187,6 +190,8 @@ function OrdersPage() {
   const [totalAmountInput, setTotalAmountInput] = useState<string>("");
   const [depositInput, setDepositInput] = useState<string>("");
   const [selectedCourse, setSelectedCourse] = useState<string>("");
+  const [selectedAdvisorId, setSelectedAdvisorId] = useState<string>("");
+  const [selectedAdvisorName, setSelectedAdvisorName] = useState<string>("");
   const [tasksList, setTasksList] = useState<OrderTask[]>([]);
   const [appointmentsList, setAppointmentsList] = useState<OrderAppointment[]>([]);
 
@@ -215,6 +220,8 @@ function OrdersPage() {
     setTotalAmountInput(orderTotal.toString());
     setDepositInput(orderDeposit.toString());
     setSelectedCourse(order.course || "");
+    setSelectedAdvisorName(order.advisor || "");
+    setSelectedAdvisorId(order.advisorId || "");
     setTasksList(order.tasks ? [...order.tasks] : []);
     setAppointmentsList(order.appointments ? [...order.appointments] : []);
     setActiveTab("valores");
@@ -231,6 +238,8 @@ function OrdersPage() {
     setTotalAmountInput("");
     setDepositInput("");
     setSelectedCourse("");
+    setSelectedAdvisorName("");
+    setSelectedAdvisorId("");
     setTasksList([]);
     setAppointmentsList([]);
     setIsSavingDetails(false);
@@ -308,6 +317,8 @@ function OrdersPage() {
         amount: parsedTotal,
         deposit: parsedDeposit,
         course: selectedCourse.trim() || undefined,
+        advisor: selectedAdvisorName.trim() || undefined,
+        advisorId: selectedAdvisorId || undefined,
         tasks: tasksList,
         appointments: appointmentsList,
       });
@@ -344,6 +355,20 @@ function OrdersPage() {
     return Array.from(set).sort();
   }, [orders, customerNamesSet]);
 
+  // Lista de asesores únicos para filtro
+  const availableAdvisorNames = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of advisors ?? []) {
+      if (a.name?.trim()) set.add(a.name.trim());
+    }
+    for (const o of orders ?? []) {
+      if (o.advisor?.trim() && o.advisor !== "Sin asignar") {
+        set.add(o.advisor.trim());
+      }
+    }
+    return Array.from(set).sort();
+  }, [advisors, orders]);
+
   const filtered = useMemo(() => {
     return (orders ?? [])
       .filter((o) => inRange(o.date, range.start, range.end))
@@ -351,7 +376,8 @@ function OrdersPage() {
         const matchesQuery =
           o.customer.toLowerCase().includes(query.toLowerCase()) ||
           o.id.toLowerCase().includes(query.toLowerCase()) ||
-          o.email.toLowerCase().includes(query.toLowerCase());
+          o.email.toLowerCase().includes(query.toLowerCase()) ||
+          (o.advisor && o.advisor.toLowerCase().includes(query.toLowerCase()));
         const matchesStatus = statusFilter === "Todos" || o.status === statusFilter;
 
         const rawCourse = ((o as any).course as string | undefined)?.trim();
@@ -361,9 +387,13 @@ function OrdersPage() {
           courseFilter === "Todos" ||
           effectiveCourse === courseFilter;
 
-        return matchesQuery && matchesStatus && matchesCourse;
+        const matchesAdvisor =
+          advisorFilter === "Todos" ||
+          (o.advisor || "Sin asignar") === advisorFilter;
+
+        return matchesQuery && matchesStatus && matchesCourse && matchesAdvisor;
       });
-  }, [orders, query, statusFilter, courseFilter, range.start, range.end, customerNamesSet]);
+  }, [orders, query, statusFilter, courseFilter, advisorFilter, range.start, range.end, customerNamesSet]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const current = Math.min(page, totalPages);
@@ -455,6 +485,28 @@ function OrdersPage() {
               </select>
             </div>
           )}
+
+          {/* Filtro de asesor */}
+          {availableAdvisorNames.length > 0 && (
+            <div className="flex items-center gap-2">
+              <UserCheck className="size-4 text-muted-foreground shrink-0" />
+              <select
+                value={advisorFilter}
+                onChange={(e) => {
+                  setAdvisorFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="h-9 rounded-lg border border-input bg-muted/40 px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              >
+                <option value="Todos">Todos los asesores ({availableAdvisorNames.length})</option>
+                {availableAdvisorNames.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Tabla */}
@@ -465,6 +517,7 @@ function OrdersPage() {
                 <th className="px-4 py-3 font-medium">Pedido</th>
                 <th className="px-4 py-3 font-medium">Cliente</th>
                 <th className="px-4 py-3 font-medium">Curso / Programa</th>
+                <th className="px-4 py-3 font-medium">Asesor</th>
                 <th className="px-4 py-3 font-medium">Fecha</th>
                 <th className="px-4 py-3 font-medium">Total</th>
                 <th className="px-4 py-3 font-medium">Abono</th>
@@ -477,7 +530,7 @@ function OrdersPage() {
               {isPending ? (
                 <tr>
                   <td
-                    colSpan={9}
+                    colSpan={10}
                     className="px-4 py-16 text-center text-sm text-muted-foreground"
                   >
                     <div className="flex items-center justify-center gap-2">
@@ -511,6 +564,11 @@ function OrdersPage() {
                         <td className="px-4 py-3 text-muted-foreground">
                           {validCourse || <span className="italic opacity-50">—</span>}
                         </td>
+                        <td className="px-4 py-3 text-muted-foreground">
+                          <span className="inline-flex items-center gap-1 rounded bg-muted/60 px-2 py-0.5 text-xs text-foreground font-medium">
+                            {o.advisor || "Sin asignar"}
+                          </span>
+                        </td>
                         <td className="px-4 py-3 text-muted-foreground">{o.date}</td>
                         <td className="px-4 py-3 font-semibold text-foreground">
                           ${o.amount.toFixed(2)}
@@ -539,7 +597,7 @@ function OrdersPage() {
                             size="sm"
                             className="h-7 px-2.5 text-xs gap-1.5 font-medium hover:border-primary/50 hover:bg-primary/10 hover:text-primary transition-all cursor-pointer relative"
                             onClick={() => openEditModal(o)}
-                            title="Editar valores, curso, citas y tareas de este pedido"
+                            title="Editar valores, curso, asesor, citas y tareas de este pedido"
                           >
                             <Pencil className="size-3 text-primary" />
                             <span>Editar</span>
@@ -556,7 +614,7 @@ function OrdersPage() {
                   {pageItems.length === 0 && (
                     <tr>
                       <td
-                        colSpan={9}
+                        colSpan={10}
                         className="px-4 py-12 text-center text-sm text-muted-foreground"
                       >
                         Ningún pedido coincide con tu búsqueda en este rango de fechas.
@@ -613,7 +671,7 @@ function OrdersPage() {
           {editingOrder && (
             <form onSubmit={handleSaveOrder} className="space-y-4 py-1">
               {/* Resumen del lead/pedido */}
-              <div className="rounded-lg border border-border/80 bg-muted/40 p-3 grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+              <div className="rounded-lg border border-border/80 bg-muted/40 p-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                 <div>
                   <span className="text-muted-foreground block text-[10px] uppercase font-semibold">Pedido</span>
                   <span className="font-mono font-medium text-foreground">{editingOrder.id}</span>
@@ -621,6 +679,10 @@ function OrdersPage() {
                 <div>
                   <span className="text-muted-foreground block text-[10px] uppercase font-semibold">Cliente</span>
                   <span className="font-semibold text-foreground truncate block">{editingOrder.customer}</span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground block text-[10px] uppercase font-semibold">Asesor actual</span>
+                  <span className="text-foreground truncate block font-medium">{editingOrder.advisor || "Sin asignar"}</span>
                 </div>
                 <div>
                   <span className="text-muted-foreground block text-[10px] uppercase font-semibold">Fecha</span>
@@ -641,7 +703,7 @@ function OrdersPage() {
                   )}
                 >
                   <DollarSign className="size-3.5" />
-                  <span>Importes y Curso</span>
+                  <span>Importes, Curso y Asesor</span>
                 </button>
                 <button
                   type="button"
@@ -671,9 +733,63 @@ function OrdersPage() {
                 </button>
               </div>
 
-              {/* Tab 1: Importes y Curso */}
+              {/* Tab 1: Importes, Curso y Asesor */}
               {activeTab === "valores" && (
                 <div className="space-y-4 pt-1">
+                  {/* Selector / Asignación de Asesor */}
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+                      <UserCheck className="size-3.5 text-primary" />
+                      <span>Asesor Responsable</span>
+                    </label>
+                    <select
+                      value={selectedAdvisorId || (selectedAdvisorName ? `name:${selectedAdvisorName}` : "")}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (!val) {
+                          setSelectedAdvisorId("");
+                          setSelectedAdvisorName("");
+                          return;
+                        }
+                        if (val.startsWith("name:")) {
+                          const n = val.slice(5);
+                          setSelectedAdvisorName(n);
+                          setSelectedAdvisorId("");
+                          return;
+                        }
+                        const adv = (advisors ?? []).find((a) => a.id === val);
+                        if (adv) {
+                          setSelectedAdvisorId(adv.id);
+                          setSelectedAdvisorName(adv.name);
+                        } else {
+                          setSelectedAdvisorId(val);
+                        }
+                      }}
+                      className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                    >
+                      <option value="">Sin asignar / Seleccionar asesor...</option>
+                      {(advisors ?? []).map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.email || "Asesor"})
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={selectedAdvisorName}
+                      onChange={(e) => {
+                        setSelectedAdvisorName(e.target.value);
+                        const match = (advisors ?? []).find(
+                          (a) => a.name.toLowerCase().trim() === e.target.value.toLowerCase().trim(),
+                        );
+                        if (match) setSelectedAdvisorId(match.id);
+                        else setSelectedAdvisorId("");
+                      }}
+                      placeholder="O escribe el nombre de un asesor personalizado"
+                      className="h-8 w-full rounded-md border border-input/60 bg-muted/20 px-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    />
+                  </div>
+
                   {/* Selector / Edición del Curso */}
                   <div className="space-y-1.5">
                     <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">

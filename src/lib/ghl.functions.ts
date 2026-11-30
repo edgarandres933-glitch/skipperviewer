@@ -77,6 +77,8 @@ export const saveOrderDetails = createServerFn({ method: "POST" })
         amount: z.number().min(0).optional(),
         deposit: z.number().min(0).optional(),
         course: z.string().optional(),
+        advisor: z.string().optional(),
+        advisorId: z.string().optional(),
         tasks: z
           .array(
             z.object({

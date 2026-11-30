@@ -133,6 +133,8 @@ export function useUpdateOrderDetailsMutation() {
       amount?: number;
       deposit?: number;
       course?: string;
+      advisor?: string;
+      advisorId?: string;
       tasks?: any[];
       appointments?: any[];
     }) => fn({ data: variables }),
@@ -140,6 +142,7 @@ export function useUpdateOrderDetailsMutation() {
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.dashboard });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.customers });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.advisors });
     },
   });
 }
