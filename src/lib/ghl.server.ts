@@ -421,9 +421,32 @@ export function resolveCourseAndPayment(
 // Normalizadores principales
 // ---------------------------------------------------------------------------
 
+function isWonOppStatus(raw?: string): boolean {
+  const s = (raw ?? "").toLowerCase();
+  return s === "won" || s.includes("gan") || s.includes("closed") || s.includes("pag");
+}
+
+function isLostOppStatus(raw?: string): boolean {
+  const s = (raw ?? "").toLowerCase();
+  return s === "lost" || s.includes("perd");
+}
+
+function oppPriorityScore(o: RawOpportunity, salesPipelineId: string | null): number {
+  let score = 0;
+  if (isWonOppStatus(o.status)) score += 100_000;
+  else if (!isLostOppStatus(o.status)) score += 2_000;
+  if (o.assignedTo) score += 1_000;
+  if (salesPipelineId && o.pipelineId === salesPipelineId) score += 500;
+  if (Number(o.monetaryValue || 0) > 0) score += 100;
+  const ts = new Date(o.lastStatusChangeAt || o.updatedAt || o.createdAt || 0).getTime();
+  if (!isNaN(ts)) score += ts / 1e14;
+  return score;
+}
+
 export async function getLeadsData(): Promise<NormalizedLead[]> {
+  loadAmountOverrides();
   const ds = await getDataset();
-  if (ds.contacts.length === 0) {
+  if (ds.contacts.length === 0 && ds.opportunities.length === 0) {
     const mockLeads = getLeads();
     const mockAdvisors = getAdvisors();
     const sampleCourses = [
@@ -475,38 +498,113 @@ export async function getLeadsData(): Promise<NormalizedLead[]> {
     });
   }
   const userNames = new Map(ds.users.map((u) => [u.id, u.name || u.email || "Sin asignar"]));
-  const mapping = getFieldMappings();
-  const oppByContact = new Map<string, RawOpportunity>();
-  for (const o of ds.opportunities) {
-    if (o.contactId && !oppByContact.has(o.contactId)) oppByContact.set(o.contactId, o);
+  const userIdByName = new Map<string, string>();
+  for (const u of ds.users) {
+    const n = (u.name || `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim()).toLowerCase();
+    if (n) userIdByName.set(n, u.id);
   }
+  const mapping = getFieldMappings();
+
+  // Seleccionar la mejor oportunidad por contacto (priorizando Ganadas y asignadas)
+  // y conservar el mayor monto entre oportunidades ganadas del mismo contacto.
+  const oppByContact = new Map<string, RawOpportunity>();
+  const oppScoreByContact = new Map<string, number>();
+  const maxWonValueByContact = new Map<string, number>();
+
+  for (const o of ds.opportunities) {
+    if (!o.contactId) continue;
+    const score = oppPriorityScore(o, ds.salesPipelineId);
+    const prevScore = oppScoreByContact.get(o.contactId) ?? -Infinity;
+    if (score > prevScore) {
+      oppScoreByContact.set(o.contactId, score);
+      oppByContact.set(o.contactId, o);
+    }
+    if (isWonOppStatus(o.status)) {
+      const val = Number(o.monetaryValue || 0);
+      if (val > (maxWonValueByContact.get(o.contactId) ?? 0)) {
+        maxWonValueByContact.set(o.contactId, val);
+      }
+    }
+  }
+
+  // Asegurar que todo contacto con oportunidad (especialmente ganadas fuera del límite de 10k contactos)
+  // esté presente usando los datos embebidos de la oportunidad.
+  const contactById = new Map<string, RawContact>();
+  for (const c of ds.contacts) {
+    contactById.set(c.id, c);
+  }
+  for (const [cid, o] of oppByContact.entries()) {
+    if (contactById.has(cid)) continue;
+    const embedded = o.contact;
+    const rel = Array.isArray(o.relations) ? o.relations[0] : undefined;
+    const lastAttr =
+      Array.isArray(o.attributions) && o.attributions.length > 0
+        ? o.attributions[o.attributions.length - 1]
+        : undefined;
+    contactById.set(cid, {
+      id: cid,
+      name: embedded?.name || rel?.fullName || rel?.contactName || o.contactName || o.name || "—",
+      email: embedded?.email || rel?.email || "",
+      phone: embedded?.phone || rel?.phone || "",
+      tags: embedded?.tags || rel?.tags || [],
+      dateAdded: o.createdAt || o.updatedAt,
+      source: o.source,
+      assignedTo: o.assignedTo ?? null,
+      customFields: (o.customFields as any) ?? [],
+      attributionSource: lastAttr,
+    });
+  }
+  const allContacts = Array.from(contactById.values());
 
   const deriveStatus = (c: RawContact): Lead["status"] => {
     const opp = c.id ? oppByContact.get(c.id) : undefined;
     const s = (opp?.status ?? "").toLowerCase();
-    if (s.includes("won") || s.includes("gan") || s.includes("closed") || s.includes("pag"))
-      return "Calificado";
-    if (s.includes("lost") || s.includes("perd")) return "Perdido";
+    if (isWonOppStatus(s)) return "Calificado";
+    if (isLostOppStatus(s)) return "Perdido";
     if (opp) return "Contactado";
     return "Nuevo";
   };
 
-  return ds.contacts
+  return allContacts
     .map((c): NormalizedLead => {
       const tags = (c.tags ?? []).filter(Boolean);
-      const opp = c.id ? oppByContact.get(c.id) : undefined;
+      const rawOpp = c.id ? oppByContact.get(c.id) : undefined;
+      const maxWonVal = c.id ? maxWonValueByContact.get(c.id) : undefined;
+      const opp =
+        rawOpp && maxWonVal && !Number(rawOpp.monetaryValue || 0)
+          ? { ...rawOpp, monetaryValue: maxWonVal }
+          : rawOpp;
+
+      const oppDisplayId = opp ? `#${opp.id.slice(-6).toUpperCase()}` : undefined;
+      const override = opp
+        ? (orderOverridesMap.get(opp.id) ??
+          (oppDisplayId ? orderOverridesMap.get(oppDisplayId) : undefined))
+        : undefined;
+
       const ownerRaw = findField(c.customFields, mapping, "owner", [
         "propietario",
         "asesor",
         "responsable",
       ]);
-      const ownerAssignedId = opp?.assignedTo ?? c.assignedTo ?? null;
+      const customOwnerId = ownerRaw ? (userIdByName.get(ownerRaw.toLowerCase().trim()) ?? null) : null;
+      const oppAssignedTo = override?.advisorId ?? opp?.assignedTo ?? null;
+      const contactAssignedTo = c.assignedTo ?? customOwnerId ?? null;
+      const ownerAssignedId = oppAssignedTo ?? contactAssignedTo ?? null;
       const ownerName =
+        override?.advisor ||
         ownerRaw ||
         (ownerAssignedId ? (userNames.get(ownerAssignedId) ?? "Sin asignar") : undefined) ||
         "Sin asignar";
 
       const resolved = resolveCourseAndPayment(c, opp, mapping);
+
+      const finalTotal = override?.amount !== undefined ? override.amount : resolved.total;
+      const finalDeposit = override?.deposit !== undefined ? override.deposit : resolved.deposit;
+      const finalSaldo =
+        override?.amount !== undefined || override?.deposit !== undefined
+          ? Math.max(0, finalTotal - finalDeposit)
+          : resolved.saldo;
+      const finalCourse = override?.course || resolved.course;
 
       const attr = (c as any).attributionSource || (c as any).lastAttributionSource || {};
 
@@ -553,6 +651,13 @@ export async function getLeadsData(): Promise<NormalizedLead[]> {
         tags.find((t) => /^anuncio:|^ad:/i.test(t))?.replace(/^[^:]+:\s*/, "") ||
         (attr.adId ? `Anuncio ID: ${attr.adId}` : "—");
 
+      const oppClosed = opp ? (isWonOppStatus(opp.status) || isLostOppStatus(opp.status)) : false;
+      const oppDate = toISODate(
+        oppClosed
+          ? (opp?.lastStatusChangeAt || opp?.updatedAt || opp?.createdAt || c.dateAdded)
+          : (opp?.createdAt || opp?.updatedAt || c.dateAdded),
+      );
+
       return {
         id: c.id,
         name: fullName(c),
@@ -562,17 +667,17 @@ export async function getLeadsData(): Promise<NormalizedLead[]> {
         date: toISODate(c.dateAdded),
         status: deriveStatus(c),
         tags,
-        assignedTo: c.assignedTo ?? null,
+        assignedTo: contactAssignedTo,
         ownerName,
-        oppAssignedTo: opp?.assignedTo ?? null,
-        oppDate: toISODate(opp?.createdAt || opp?.updatedAt || c.dateAdded),
+        oppAssignedTo,
+        oppDate,
         oppStatus: opp?.status ?? "",
-        course: resolved.course,
+        course: finalCourse,
         modality: resolved.modality,
         paymentStatus: resolved.paymentStatus,
-        deposit: resolved.deposit,
-        total: resolved.total,
-        saldo: resolved.saldo,
+        deposit: finalDeposit,
+        total: finalTotal,
+        saldo: finalSaldo,
         campaign,
         adName,
         internalSource,
@@ -1014,31 +1119,24 @@ export async function getAdvisorsData(): Promise<NormalizedAdvisor[]> {
       salesAmount: a.salesAmount,
     }));
   }
-  const leads = ds.contacts;
-
-  const salesOpps = ds.salesPipelineId
-    ? ds.opportunities.filter(
-        (o) =>
-          o.pipelineId === ds.salesPipelineId && String(o.status ?? "").toLowerCase() === "won",
-      )
-    : ds.opportunities.filter((o) => String(o.status ?? "").toLowerCase() === "won");
+  const normalizedLeads = await getLeadsData();
 
   return ds.users.map((u, i): NormalizedAdvisor => {
-    const assigned = leads.filter(
-      (c) =>
-        c.assignedTo === u.id ||
-        salesOpps.some((o) => o.assignedTo === u.id && o.contactId === c.id),
+    const assigned = normalizedLeads.filter(
+      (l) => (l.oppAssignedTo || l.assignedTo) === u.id,
     );
     const salesAmount = assigned
-      .filter((c) => c.status === "Calificado" || c.oppStatus?.toLowerCase() === "won")
-      .reduce((s, c) => s + Number(c.deposit || c.total || 0), 0);
+      .filter((l) =>
+        l.oppStatus ? isWonOppStatus(l.oppStatus) : l.status === "Calificado",
+      )
+      .reduce((s, l) => s + Number(l.deposit || l.total || 0), 0);
     return {
       id: u.id,
       name: u.name || `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || u.email || "Asesor",
       email: u.email ?? "",
       region: "",
       avatarColor: AVATAR_COLORS[i % AVATAR_COLORS.length] ?? "var(--color-primary)",
-      assignedLeadIds: assigned.map((c) => c.id),
+      assignedLeadIds: assigned.map((l) => l.id),
       salesAmount,
     };
   });

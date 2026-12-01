@@ -59,6 +59,12 @@ function leadDate(l: NormalizedLead): string {
   return l.oppDate || l.date;
 }
 
+function isLeadAssignedToAdvisor(l: NormalizedLead, advisor: NormalizedAdvisor): boolean {
+  const primaryOwner = l.oppAssignedTo || l.assignedTo;
+  if (primaryOwner) return primaryOwner === advisor.id;
+  return advisor.assignedLeadIds.includes(l.id);
+}
+
 /**
  * Calcula estadísticas por asesor respetando el rango de fechas:
  * solo cuenta los leads asignados cuya fecha cae dentro del rango.
@@ -71,11 +77,7 @@ export function advisorStats(
 ): AdvisorStats[] {
   return advisors.map((advisor) => {
     const rangeLeads = leads.filter(
-      (l) =>
-        advisor.assignedLeadIds.includes(l.id) &&
-        // Coincide por assignedTo del contacto o de la oportunidad.
-        (l.assignedTo === advisor.id || l.oppAssignedTo === advisor.id) &&
-        inDateRange(leadDate(l), start, end),
+      (l) => isLeadAssignedToAdvisor(l, advisor) && inDateRange(leadDate(l), start, end),
     );
     const outcomes = rangeLeads.map((l) => leadOutcome(l));
     const won = outcomes.filter((o) => o === "Ganado").length;
@@ -131,12 +133,7 @@ export function advisorLeads(
 ): AdvisorLeadDetail[] {
   if (!advisor) return [];
   return leads
-    .filter(
-      (l) =>
-        advisor.assignedLeadIds.includes(l.id) &&
-        (l.assignedTo === advisor.id || l.oppAssignedTo === advisor.id) &&
-        inDateRange(leadDate(l), start, end),
-    )
+    .filter((l) => isLeadAssignedToAdvisor(l, advisor) && inDateRange(leadDate(l), start, end))
     .map((l) => ({ lead: l, outcome: leadOutcome(l) }))
     .sort((a, b) => (leadDate(a.lead) < leadDate(b.lead) ? 1 : -1));
 }

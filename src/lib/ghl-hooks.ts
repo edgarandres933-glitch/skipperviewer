@@ -143,6 +143,7 @@ export function useUpdateOrderDetailsMutation() {
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.dashboard });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.customers });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.advisors });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.leads });
     },
   });
 }

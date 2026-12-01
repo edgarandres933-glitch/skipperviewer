@@ -135,7 +135,19 @@ export interface RawOpportunity {
   source?: string;
   createdAt?: string;
   updatedAt?: string;
+  lastStatusChangeAt?: string;
+  lastStageChangeAt?: string;
   assignedTo?: string | null;
+  customFields?: { id: string; name?: string; value: any }[];
+  contact?: {
+    id?: string;
+    name?: string;
+    email?: string;
+    phone?: string;
+    tags?: string[];
+  };
+  relations?: any[];
+  attributions?: any[];
 }
 
 export interface RawPipeline {
@@ -204,11 +216,38 @@ async function fetchAllContactsPages(pageLimit = 100): Promise<RawContact[]> {
   return collected.flat();
 }
 
+async function paginateOpportunities(
+  fetchPage: (page: number) => Promise<RawOpportunity[]>,
+  maxPages = 100,
+): Promise<RawOpportunity[]> {
+  const first = await fetchPage(1);
+  if (first.length === 0) return [];
+  if (first.length < 100) return first;
+  const collected: RawOpportunity[][] = [first];
+  let page = 2;
+  while (page <= maxPages) {
+    const batch = Array.from({ length: Math.min(2, maxPages - page + 1) }, (_, i) => page + i);
+    const pages = await mapParallel(batch, 2, fetchPage);
+    let empty = false;
+    for (const p of pages) {
+      collected.push(p);
+      if (p.length < 100) {
+        empty = true;
+        break;
+      }
+    }
+    if (empty) break;
+    page += batch.length;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  return collected.flat();
+}
+
 /**
  * Trae todas las oportunidades probando primero GET /opportunities/search con query params
  * y si no, POST con { location_id / locationId, limit, page }.
  */
-async function fetchAllOpportunitiesPages(): Promise<RawOpportunity[]> {
+async function fetchAllOpportunitiesPages(statusFilter?: string, maxPages = 100): Promise<RawOpportunity[]> {
   // Probar GET /opportunities/search con limit y location_id
   const tryGet = async (page: number, limit = 100): Promise<RawOpportunity[]> => {
     const qs = new URLSearchParams({
@@ -216,6 +255,7 @@ async function fetchAllOpportunitiesPages(): Promise<RawOpportunity[]> {
       limit: String(limit),
       page: String(page),
     });
+    if (statusFilter) qs.set("status", statusFilter);
     const res = await ghlFetch<{ opportunities?: RawOpportunity[] }>(
       `/opportunities/search?${qs.toString()}`,
     );
@@ -224,66 +264,24 @@ async function fetchAllOpportunitiesPages(): Promise<RawOpportunity[]> {
 
   // Probar POST /opportunities/search con `limit` (sin pageLimit)
   const tryPost = async (page: number, limit = 100): Promise<RawOpportunity[]> => {
+    const body: Record<string, any> = {
+      locationId: LOCATION_ID,
+      limit,
+      page,
+    };
+    if (statusFilter) body.status = statusFilter;
     const res = await ghlFetch<{ opportunities?: RawOpportunity[] }>("/opportunities/search", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        locationId: LOCATION_ID,
-        limit,
-        page,
-      }),
+      body: JSON.stringify(body),
     });
     return res.opportunities ?? [];
   };
 
-  // Determinar método funcional
-  let fetchPage: (page: number) => Promise<RawOpportunity[]>;
   try {
-    const firstGet = await tryGet(1);
-    fetchPage = tryGet;
-    if (firstGet.length < 100) return firstGet;
-    const collected: RawOpportunity[][] = [firstGet];
-    let page = 2;
-    while (page <= 100) {
-      const batch = Array.from({ length: Math.min(2, 100 - page + 1) }, (_, i) => page + i);
-      const pages = await mapParallel(batch, 2, fetchPage);
-      let empty = false;
-      for (const p of pages) {
-        collected.push(p);
-        if (p.length < 100) {
-          empty = true;
-          break;
-        }
-      }
-      if (empty) break;
-      page += batch.length;
-      await new Promise((r) => setTimeout(r, 200));
-    }
-    return collected.flat();
+    return await paginateOpportunities(tryGet, maxPages);
   } catch {
-    // Si GET falla, usar POST con `limit`
-    fetchPage = tryPost;
-    const first = await fetchPage(1);
-    if (first.length === 0) return [];
-    if (first.length < 100) return first;
-    const collected: RawOpportunity[][] = [first];
-    let page = 2;
-    while (page <= 100) {
-      const batch = Array.from({ length: Math.min(2, 100 - page + 1) }, (_, i) => page + i);
-      const pages = await mapParallel(batch, 2, fetchPage);
-      let empty = false;
-      for (const p of pages) {
-        collected.push(p);
-        if (p.length < 100) {
-          empty = true;
-          break;
-        }
-      }
-      if (empty) break;
-      page += batch.length;
-      await new Promise((r) => setTimeout(r, 200));
-    }
-    return collected.flat();
+    return await paginateOpportunities(tryPost, maxPages);
   }
 }
 
@@ -291,8 +289,24 @@ export function fetchAllContacts(): Promise<RawContact[]> {
   return fetchAllContactsPages();
 }
 
-export function fetchAllOpportunities(): Promise<RawOpportunity[]> {
-  return fetchAllOpportunitiesPages();
+export async function fetchAllOpportunities(): Promise<RawOpportunity[]> {
+  const [recentOpps, wonOpps] = await Promise.all([
+    fetchAllOpportunitiesPages(undefined, 100),
+    safe(fetchAllOpportunitiesPages("won", 30), [] as RawOpportunity[]),
+  ]);
+
+  if (wonOpps.length === 0) return recentOpps;
+
+  const byId = new Map<string, RawOpportunity>();
+  for (const o of recentOpps) {
+    byId.set(o.id, o);
+  }
+  for (const o of wonOpps) {
+    if (!byId.has(o.id)) {
+      byId.set(o.id, o);
+    }
+  }
+  return Array.from(byId.values());
 }
 
 export async function fetchUsers(): Promise<RawUser[]> {
