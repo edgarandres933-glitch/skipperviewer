@@ -14,6 +14,7 @@ import {
   fetchSourceStatus,
   saveOrderAmount,
   saveOrderDetails,
+  sendOrderReminder,
 } from "./ghl.functions";
 
 export const GHL_QUERY_KEYS = {
@@ -144,6 +145,23 @@ export function useUpdateOrderDetailsMutation() {
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.customers });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.advisors });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.leads });
+    },
+  });
+}
+
+export function useSendOrderReminderMutation() {
+  const fn = useServerFn(sendOrderReminder);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (variables: {
+      orderId: string;
+      contactId?: string;
+      phone?: string;
+      message: string;
+    }) => fn({ data: variables }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
     },
   });
 }

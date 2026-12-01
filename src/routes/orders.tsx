@@ -18,6 +18,10 @@ import {
   Clock,
   Sparkles,
   UserCheck,
+  MessageSquare,
+  Send,
+  Phone,
+  AlertCircle,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -32,7 +36,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Order, OrderStatus, OrderTask, OrderAppointment } from "@/lib/dashboard-data";
-import { useOrdersQuery, useAdvisorsQuery, useUpdateOrderDetailsMutation } from "@/lib/ghl-hooks";
+import {
+  useOrdersQuery,
+  useAdvisorsQuery,
+  useUpdateOrderDetailsMutation,
+  useSendOrderReminderMutation,
+} from "@/lib/ghl-hooks";
 import { useDateRange, inRange } from "@/lib/date-range";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -187,6 +196,7 @@ function OrdersPage() {
   const { data: orders, isPending } = useOrdersQuery();
   const { data: advisors } = useAdvisorsQuery();
   const updateDetailsMutation = useUpdateOrderDetailsMutation();
+  const sendReminderMutation = useSendOrderReminderMutation();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<(typeof statusFilters)[number]>("Todos");
   const [courseFilter, setCourseFilter] = useState("Todos");
@@ -215,6 +225,63 @@ function OrdersPage() {
 
   const [activeTab, setActiveTab] = useState<"valores" | "tareas" | "citas">("valores");
   const [isSavingDetails, setIsSavingDetails] = useState(false);
+
+  // Estado para modal de recordatorio SMS de saldo pendiente
+  const [reminderOrder, setReminderOrder] = useState<Order | null>(null);
+  const [reminderMessage, setReminderMessage] = useState<string>("");
+  const [isSendingReminder, setIsSendingReminder] = useState(false);
+
+  function openReminderModal(order: Order, saldo: number) {
+    setReminderOrder(order);
+    const firstName = order.customer.trim().split(/\s+/)[0] || order.customer;
+    const coursePart = order.course ? ` de tu curso ${order.course}` : "";
+    setReminderMessage(
+      `Hola ${firstName}, te saludamos de Skipper. Te recordamos que tienes un saldo restante por cancelar de $${saldo.toFixed(2)}${coursePart}. Por favor contáctanos para completar tu pago. ¡Gracias!`,
+    );
+  }
+
+  function closeReminderModal() {
+    setReminderOrder(null);
+    setReminderMessage("");
+    setIsSendingReminder(false);
+  }
+
+  async function handleSendReminder(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    if (!reminderOrder) return;
+    if (!reminderMessage.trim()) {
+      toast.error("Por favor escribe el mensaje del recordatorio.");
+      return;
+    }
+
+    setIsSendingReminder(true);
+    try {
+      const targetId = reminderOrder.rawId || reminderOrder.id;
+      const res = await sendReminderMutation.mutateAsync({
+        orderId: targetId,
+        contactId: reminderOrder.contactId,
+        phone: reminderOrder.phone,
+        message: reminderMessage.trim(),
+      });
+
+      if (!res.ok) {
+        toast.error(res.error || "No se pudo enviar el SMS de recordatorio.");
+        return;
+      }
+
+      toast.success(
+        res.sentVia === "ghl"
+          ? `SMS de recordatorio enviado a ${reminderOrder.customer} (${reminderOrder.phone}).`
+          : `Recordatorio SMS registrado para ${reminderOrder.customer}.`,
+      );
+      closeReminderModal();
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err?.message || "No se pudo enviar el SMS de recordatorio.");
+    } finally {
+      setIsSendingReminder(false);
+    }
+  }
 
   // Cálculo dinámico automático del saldo: Total - Abono
   const parsedTotal = parseFloat(totalAmountInput.replace(",", ".")) || 0;
@@ -648,21 +715,41 @@ function OrdersPage() {
                           <StatusBadge status={o.status} />
                         </td>
                         <td className="px-4 py-3 text-center">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 px-2.5 text-xs gap-1.5 font-medium hover:border-primary/50 hover:bg-primary/10 hover:text-primary transition-all cursor-pointer relative"
-                            onClick={() => openEditModal(o)}
-                            title="Editar valores, curso, asesor, citas y tareas de este pedido"
-                          >
-                            <Pencil className="size-3 text-primary" />
-                            <span>Editar</span>
-                            {(taskCount > 0 || appointmentCount > 0) && (
-                              <span className="ml-1 inline-flex items-center justify-center rounded-full bg-primary/20 text-primary text-[10px] px-1.5 font-bold">
-                                {taskCount + appointmentCount}
-                              </span>
+                          <div className="flex items-center justify-center gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2.5 text-xs gap-1.5 font-medium hover:border-primary/50 hover:bg-primary/10 hover:text-primary transition-all cursor-pointer relative"
+                              onClick={() => openEditModal(o)}
+                              title="Editar valores, curso, asesor, citas y tareas de este pedido"
+                            >
+                              <Pencil className="size-3 text-primary" />
+                              <span>Editar</span>
+                              {(taskCount > 0 || appointmentCount > 0) && (
+                                <span className="ml-1 inline-flex items-center justify-center rounded-full bg-primary/20 text-primary text-[10px] px-1.5 font-bold">
+                                  {taskCount + appointmentCount}
+                                </span>
+                              )}
+                            </Button>
+
+                            {orderSaldo > 0 && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2.5 text-xs gap-1.5 font-medium border-amber-500/40 text-amber-600 dark:text-amber-400 hover:border-amber-500 hover:bg-amber-500/10 transition-all cursor-pointer"
+                                onClick={() => openReminderModal(o, orderSaldo)}
+                                title="Enviar SMS de recordatorio de saldo restante"
+                              >
+                                <MessageSquare className="size-3" />
+                                <span>Recordatorio</span>
+                                {(o.remindersCount ?? 0) > 0 && (
+                                  <span className="ml-0.5 inline-flex items-center justify-center rounded-full bg-amber-500/20 px-1.5 text-[10px] font-bold">
+                                    {o.remindersCount}
+                                  </span>
+                                )}
+                              </Button>
                             )}
-                          </Button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1149,6 +1236,125 @@ function OrdersPage() {
               </DialogFooter>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal / Diálogo para Enviar Recordatorio SMS */}
+      <Dialog open={!!reminderOrder} onOpenChange={(open) => !open && closeReminderModal()}>
+        <DialogContent className="sm:max-w-[500px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <MessageSquare className="size-5 text-amber-500" />
+              <span>Enviar Recordatorio de Pago (SMS)</span>
+            </DialogTitle>
+            <DialogDescription>
+              Envía un SMS directo al cliente recordándole cancelar el saldo pendiente de su matrícula.
+            </DialogDescription>
+          </DialogHeader>
+
+          {reminderOrder && (() => {
+            const remDeposit = reminderOrder.deposit ?? reminderOrder.amount;
+            const remSaldo =
+              reminderOrder.saldo !== undefined
+                ? reminderOrder.saldo
+                : Math.max(0, reminderOrder.amount - remDeposit);
+
+            return (
+              <form onSubmit={handleSendReminder} className="space-y-4 py-1">
+                <div className="rounded-lg border border-border/80 bg-muted/40 p-3 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Cliente:</span>
+                    <span className="font-semibold text-foreground">{reminderOrder.customer}</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground flex items-center gap-1">
+                      <Phone className="size-3" /> Teléfono SMS:
+                    </span>
+                    {reminderOrder.phone ? (
+                      <span className="font-mono font-medium text-foreground">{reminderOrder.phone}</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 font-medium text-destructive">
+                        <AlertCircle className="size-3" /> Sin teléfono registrado
+                      </span>
+                    )}
+                  </div>
+                  {reminderOrder.course && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">Curso:</span>
+                      <span className="text-foreground font-medium">{reminderOrder.course}</span>
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-2 border-t border-border/60 pt-2 mt-2 text-center">
+                    <div>
+                      <span className="block text-[10px] text-muted-foreground uppercase">Total</span>
+                      <span className="font-semibold text-foreground">${reminderOrder.amount.toFixed(2)}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-muted-foreground uppercase">Abonado</span>
+                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        ${remDeposit.toFixed(2)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-muted-foreground uppercase">Saldo restante</span>
+                      <span className="font-bold text-amber-600 dark:text-amber-400">
+                        ${remSaldo.toFixed(2)}
+                      </span>
+                    </div>
+                  </div>
+                  {(reminderOrder.remindersCount ?? 0) > 0 && reminderOrder.lastReminderAt && (
+                    <div className="border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground flex items-center justify-between">
+                      <span>Recordatorios enviados: {reminderOrder.remindersCount}</span>
+                      <span>
+                        Último: {new Date(reminderOrder.lastReminderAt).toLocaleDateString("es-ES")}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="sms-reminder-msg" className="text-xs font-semibold text-foreground">
+                    Mensaje SMS
+                  </label>
+                  <textarea
+                    id="sms-reminder-msg"
+                    rows={4}
+                    required
+                    value={reminderMessage}
+                    onChange={(e) => setReminderMessage(e.target.value)}
+                    placeholder="Escribe el mensaje SMS de recordatorio..."
+                    className="w-full rounded-lg border border-input bg-background p-3 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Puedes personalizar el texto antes de enviarlo por GoHighLevel al número del estudiante.
+                  </p>
+                </div>
+
+                <DialogFooter className="pt-1">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={closeReminderModal}
+                    disabled={isSendingReminder}
+                  >
+                    Cancelar
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={isSendingReminder || (!reminderOrder.phone && !!reminderOrder.contactId)}
+                    className="gap-1.5 bg-amber-600 hover:bg-amber-700 text-white"
+                  >
+                    {isSendingReminder ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : (
+                      <Send className="size-4" />
+                    )}
+                    {isSendingReminder ? "Enviando SMS..." : "Enviar SMS"}
+                  </Button>
+                </DialogFooter>
+              </form>
+            );
+          })()}
         </DialogContent>
       </Dialog>
     </div>

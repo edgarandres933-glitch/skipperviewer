@@ -13,6 +13,8 @@ import {
   fetchCustomFields,
   fetchPipelines,
   updateOpportunityAmount,
+  updateOpportunityDetails,
+  sendContactSms,
   safe,
   type RawContact,
   type RawOpportunity,
@@ -908,6 +910,8 @@ export interface OrderOverrideData {
   advisorId?: string;
   tasks?: OrderTask[];
   appointments?: OrderAppointment[];
+  lastReminderAt?: string;
+  remindersCount?: number;
 }
 
 const orderOverridesMap = new Map<string, OrderOverrideData>();
@@ -1020,6 +1024,85 @@ export async function updateOrderAmount(
 ): Promise<{ ok: boolean; amount: number; message?: string }> {
   const res = await updateOrderDetails(orderIdOrRawId, { amount: newAmount });
   return { ok: res.ok, amount: res.data.amount ?? newAmount };
+}
+
+export async function sendOrderPaymentReminder(params: {
+  orderId: string;
+  contactId?: string;
+  phone?: string;
+  message: string;
+}): Promise<{
+  ok: boolean;
+  sentVia: "ghl" | "mock";
+  messageId?: string;
+  lastReminderAt?: string;
+  remindersCount?: number;
+  error?: string;
+}> {
+  loadAmountOverrides();
+  const ds = await getDataset();
+
+  const cleanId = params.orderId.replace(/^#/, "").toUpperCase();
+  const targetOpp = ds.opportunities.find(
+    (o) =>
+      o.id === params.orderId ||
+      o.id.toUpperCase().endsWith(cleanId) ||
+      `#${o.id.slice(-6).toUpperCase()}` === params.orderId,
+  );
+
+  const resolvedContactId = params.contactId || targetOpp?.contactId || "";
+  const contact = resolvedContactId
+    ? ds.contacts.find((c) => c.id === resolvedContactId) || (targetOpp as any)?.contact
+    : undefined;
+  const resolvedPhone = params.phone?.trim() || contact?.phone || "";
+
+  if (!resolvedPhone && ds.opportunities.length > 0) {
+    return {
+      ok: false,
+      sentVia: "ghl",
+      error: "El cliente no tiene un número de teléfono registrado para recibir SMS.",
+    };
+  }
+
+  let sentVia: "ghl" | "mock" = "mock";
+  let messageId: string | undefined;
+
+  if (ds.opportunities.length > 0 && resolvedContactId) {
+    const smsRes = await sendContactSms(resolvedContactId, params.message);
+    if (!smsRes.ok) {
+      return {
+        ok: false,
+        sentVia: "ghl",
+        error: smsRes.error || "La API de GoHighLevel rechazó el envío del SMS.",
+      };
+    }
+    sentVia = "ghl";
+    messageId = smsRes.messageId;
+  }
+
+  const key = targetOpp ? targetOpp.id : params.orderId;
+  const existing = orderOverridesMap.get(key) || orderOverridesMap.get(params.orderId) || {};
+  const lastReminderAt = new Date().toISOString();
+  const remindersCount = (existing.remindersCount ?? 0) + 1;
+  const updated: OrderOverrideData = {
+    ...existing,
+    lastReminderAt,
+    remindersCount,
+  };
+  orderOverridesMap.set(key, updated);
+  orderOverridesMap.set(params.orderId, updated);
+  if (targetOpp) {
+    orderOverridesMap.set(`#${targetOpp.id.slice(-6).toUpperCase()}`, updated);
+  }
+  saveAmountOverrides();
+
+  return {
+    ok: true,
+    sentVia,
+    messageId,
+    lastReminderAt,
+    remindersCount,
+  };
 }
 
 export async function getOrdersData(): Promise<Order[]> {
@@ -1154,12 +1237,18 @@ export async function getOrdersData(): Promise<Order[]> {
           : (o.createdAt || o.updatedAt),
       );
 
+      const contactPhone =
+        contact?.phone ||
+        (Array.isArray((o as any).relations) ? (o as any).relations[0]?.phone : "") ||
+        "";
+
       const order: Order = {
         id: displayId,
         rawId: o.id,
+        contactId: o.contactId || contact?.id,
         customer: o.contactName || (contact ? fullName(contact) : "—"),
         email: contact?.email ?? "",
-        phone: contact?.phone ?? "",
+        phone: contactPhone,
         date: effectiveDate,
         amount: totalAmount,
         deposit,
@@ -1170,6 +1259,8 @@ export async function getOrdersData(): Promise<Order[]> {
         advisorId: finalAdvisorId ?? undefined,
         tasks: override?.tasks ?? [],
         appointments: override?.appointments ?? [],
+        lastReminderAt: override?.lastReminderAt,
+        remindersCount: override?.remindersCount ?? 0,
       };
       if (finalCourse) order.course = finalCourse;
       return [order];

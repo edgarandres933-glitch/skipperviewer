@@ -367,6 +367,36 @@ export async function updateOpportunityAmount(
   return updateOpportunityDetails(opportunityId, { monetaryValue });
 }
 
+export async function sendContactSms(
+  contactId: string,
+  message: string,
+): Promise<{ ok: boolean; messageId?: string; conversationId?: string; error?: string }> {
+  try {
+    const res = await ghlFetch<{ messageId?: string; conversationId?: string }>(
+      "/conversations/messages",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          type: "SMS",
+          contactId,
+          message,
+        }),
+      },
+    );
+    return {
+      ok: true,
+      messageId: res.messageId,
+      conversationId: res.conversationId,
+    };
+  } catch (err: any) {
+    console.error(`[GHL] Error al enviar SMS al contacto ${contactId}:`, err?.message || err);
+    return { ok: false, error: err?.message || "No se pudo enviar el SMS" };
+  }
+}
+
 /** Utilidad: captura errores de una promesa devolviendo un fallback. */
 export async function safe<T>(p: Promise<T>, fallback: T): Promise<T> {
   try {

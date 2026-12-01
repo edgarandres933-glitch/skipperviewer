@@ -14,6 +14,7 @@ import {
   clearGhlCache,
   updateOrderAmount,
   updateOrderDetails,
+  sendOrderPaymentReminder,
 } from "./ghl.server";
 
 export const fetchLeads = createServerFn({ method: "GET" }).handler(async () => {
@@ -106,4 +107,19 @@ export const saveOrderDetails = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const { orderId, ...details } = data;
     return updateOrderDetails(orderId, details);
+  });
+
+export const sendOrderReminder = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        orderId: z.string(),
+        contactId: z.string().optional(),
+        phone: z.string().optional(),
+        message: z.string().min(1),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    return sendOrderPaymentReminder(data);
   });

@@ -53,6 +53,7 @@ export interface OrderAppointment {
 export interface Order {
   id: string;
   rawId?: string;
+  contactId?: string;
   customer: string;
   email: string;
   phone?: string;
@@ -69,6 +70,8 @@ export interface Order {
   advisorId?: string;
   tasks?: OrderTask[];
   appointments?: OrderAppointment[];
+  lastReminderAt?: string;
+  remindersCount?: number;
 }
 
 export const orders: Order[] = [
