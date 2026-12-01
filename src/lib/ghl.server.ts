@@ -1083,7 +1083,7 @@ export async function getOrdersData(): Promise<Order[]> {
   };
 
   return salesOpps
-    .map((o): Order => {
+    .flatMap((o): Order[] => {
       const contact = (o.contactId ? contactById.get(o.contactId) : undefined) || (o as any).contact;
       const maxWonVal = o.contactId ? maxWonValueByContact.get(o.contactId) : undefined;
       const oppForCalc =
@@ -1113,6 +1113,11 @@ export async function getOrdersData(): Promise<Order[]> {
         override?.deposit !== undefined ? override.deposit : naturalDeposit;
 
       const saldo = Math.max(0, totalAmount - deposit);
+
+      // Excluir oportunidades abiertas/no ganadas en $0 sin monto ni pagos reales
+      if (!isWonOppStatus(o.status) && totalAmount === 0 && deposit === 0 && saldo === 0 && !override) {
+        return [];
+      }
 
       const finalCourse = override?.course || naturalCourseName;
 
@@ -1167,7 +1172,7 @@ export async function getOrdersData(): Promise<Order[]> {
         appointments: override?.appointments ?? [],
       };
       if (finalCourse) order.course = finalCourse;
-      return order;
+      return [order];
     })
     .filter((o) => o.date)
     .sort((a, b) => (a.date < b.date ? 1 : -1));
