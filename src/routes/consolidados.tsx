@@ -184,7 +184,7 @@ function ConsolidadosPage() {
   const [advisorStatusFilter, setAdvisorStatusFilter] = useState<string>("all");
   const [advisorCourseFilter, setAdvisorCourseFilter] = useState<string>("all");
   const [advisorLeadPage, setAdvisorLeadPage] = useState(1);
-  const ADVISOR_LEADS_PER_PAGE = 100;
+  const ADVISOR_LEADS_PER_PAGE = 20;
 
   useEffect(() => {
     if (search?.curso) {
@@ -1413,7 +1413,7 @@ function ConsolidadosPage() {
                 </table>
               </div>
 
-              {/* Paginación de 100 leads */}
+              {/* Paginación de 20 leads */}
               {totalAdvisorLeadPages > 1 && (
                 <div className="mt-3 flex items-center justify-between border-t border-border/60 pt-3 text-xs text-muted-foreground">
                   <span>
