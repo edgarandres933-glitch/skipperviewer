@@ -88,7 +88,7 @@ export function advisorStats(
     // Suma real de todos los pagos completos y abonos de los leads ganados en el rango
     const wonLeadsList = rangeLeads.filter((l) => leadOutcome(l) === "Ganado");
     const salesAmount = wonLeadsList.reduce((sum, l) => {
-      const paid = Number(l.deposit || l.total || 0);
+      const paid = Number(l.deposit ?? l.total ?? 0);
       return sum + paid;
     }, 0);
 

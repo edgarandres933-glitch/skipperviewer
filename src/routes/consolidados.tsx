@@ -275,9 +275,9 @@ function ConsolidadosPage() {
 
       item.wonLeads++;
 
-      const paid = Number(l.deposit || l.total || 0);
-      const saldo = Number(l.saldo || 0);
-      const totalCourseVal = Number(l.total || paid + saldo || 0);
+      const paid = Number(l.deposit ?? 0);
+      const saldo = Number(l.saldo ?? 0);
+      const totalCourseVal = Math.max(Number(l.total ?? 0), paid + saldo);
 
       item.revenue += paid;
       item.saldoPendiente += saldo;
@@ -421,11 +421,11 @@ function ConsolidadosPage() {
       if (isWon) {
         outcome = "Ganado";
         stat.wonLeads++;
-        const paid = Number(l.deposit || l.total || 0);
-        const saldo = Number(l.saldo || 0);
+        const paid = Number(l.deposit ?? 0);
+        const saldo = Number(l.saldo ?? 0);
         stat.revenue += paid;
         stat.saldoPendiente += saldo;
-        stat.projectedRevenue += Number(l.total || paid + saldo || 0);
+        stat.projectedRevenue += Math.max(Number(l.total ?? 0), paid + saldo);
       } else if (isLost) {
         outcome = "Perdido";
         stat.lostLeads++;
@@ -440,8 +440,8 @@ function ConsolidadosPage() {
       stat.leads.push({
         ...l,
         outcome,
-        paid: Number(l.deposit || l.total || 0),
-        saldo: Number(l.saldo || 0),
+        paid: Number(l.deposit ?? 0),
+        saldo: Number(l.saldo ?? 0),
       });
     }
 

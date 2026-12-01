@@ -278,6 +278,21 @@ export interface LeadCoursePaymentInfo {
   saldo: number;
 }
 
+export function parseMoney(raw: unknown): number {
+  if (typeof raw === "number") return isFinite(raw) ? raw : 0;
+  if (raw === null || raw === undefined) return 0;
+  const str = String(raw).trim();
+  if (!str) return 0;
+  const cleaned = str.replace(/[^0-9.,-]/g, "");
+  if (!cleaned) return 0;
+  const normalized =
+    cleaned.includes(",") && cleaned.includes(".")
+      ? cleaned.replace(/,/g, "")
+      : cleaned.replace(",", ".");
+  const num = parseFloat(normalized);
+  return isFinite(num) ? num : 0;
+}
+
 export function resolveCourseAndPayment(
   c: RawContact,
   opp: RawOpportunity | undefined,
@@ -371,9 +386,22 @@ export function resolveCourseAndPayment(
   const totalRaw = findVal(["total", "valor_total", "precio"], "W6jP9XM2KXtW8D3g7w9s");
   const saldoRaw = findVal(["saldo"], "IfHz6xCpdgxuasspjzXG");
 
-  const deposit = Number(abonoRaw) || 0;
-  const total = Number(totalRaw) || Number(opp?.monetaryValue) || 0;
-  const saldo = Number(saldoRaw) || 0;
+  const depositField = parseMoney(abonoRaw);
+  const totalField = parseMoney(totalRaw);
+  const oppVal = parseMoney(opp?.monetaryValue);
+  const saldoField = parseMoney(saldoRaw);
+
+  let total = totalField || oppVal || 0;
+  let deposit = depositField;
+
+  // Si hay total y saldo pero el campo de abono está en 0, deducir el abono como total - saldo
+  if (deposit === 0 && total > 0 && saldoField > 0 && saldoField <= total) {
+    deposit = total - saldoField;
+  }
+  // Si no hay total pero hay abono o saldo, reconstruir el total
+  if (total === 0 && (deposit > 0 || saldoField > 0)) {
+    total = deposit + saldoField;
+  }
 
   const oppStatus = (opp?.status ?? "").toLowerCase();
   const isWon =
@@ -383,20 +411,31 @@ export function resolveCourseAndPayment(
     oppStatus.includes("pag");
   const isLost = oppStatus.includes("lost") || oppStatus.includes("perd");
 
+  // Si está ganado (o marcado pagado) y no tiene abono ni saldo especificado, asumir pago completo
+  if (
+    deposit === 0 &&
+    total > 0 &&
+    saldoField === 0 &&
+    (isWon || tags.some((t) => /id_pago/i.test(t))) &&
+    !(tags.some((t) => /id_separar_cupo|separar_cupo/i.test(t)) || total < 100)
+  ) {
+    deposit = total;
+  }
+
+  const saldo = total > 0 ? Math.max(0, total - deposit) : saldoField;
+
   let paymentStatus: "Pago completo" | "Abono" | "Pendiente" | "Sin pago" = "Pendiente";
 
   if (deposit > 0) {
-    if (saldo === 0 && (total > 0 || deposit >= 197)) {
+    if (saldo === 0) {
       paymentStatus = "Pago completo";
-    } else if (deposit < total || saldo > 0) {
-      paymentStatus = "Abono";
     } else {
-      paymentStatus = "Pago completo";
+      paymentStatus = "Abono";
     }
   } else if (tags.some((t) => /id_separar_cupo|separar_cupo/i.test(t))) {
     paymentStatus = "Abono";
   } else if (isWon || tags.some((t) => /id_pago/i.test(t))) {
-    if (total > 0 && total < 100) {
+    if (saldo > 0 || (total > 0 && total < 100)) {
       paymentStatus = "Abono";
     } else {
       paymentStatus = "Pago completo";
@@ -411,7 +450,7 @@ export function resolveCourseAndPayment(
     course,
     modality,
     paymentStatus,
-    deposit: deposit || (paymentStatus === "Pago completo" ? total : 0),
+    deposit,
     total,
     saldo,
   };
@@ -1009,9 +1048,30 @@ export async function getOrdersData(): Promise<Order[]> {
   const userNames = new Map(ds.users.map((u) => [u.id, u.name || u.email || "Sin asignar"]));
   const mapping = getFieldMappings();
 
-  const salesOpps = ds.salesPipelineId
+  const salesOppsBase = ds.salesPipelineId
     ? ds.opportunities.filter((o) => o.pipelineId === ds.salesPipelineId)
     : ds.opportunities;
+
+  // Incluir también oportunidades ganadas en otros pipelines si el contacto no está ya en salesOppsBase
+  const salesContactIds = new Set(salesOppsBase.map((o) => o.contactId).filter(Boolean));
+  const extraWonOpps = ds.salesPipelineId
+    ? ds.opportunities.filter(
+        (o) =>
+          o.pipelineId !== ds.salesPipelineId &&
+          isWonOppStatus(o.status) &&
+          (!o.contactId || !salesContactIds.has(o.contactId)),
+      )
+    : [];
+  const salesOpps = [...salesOppsBase, ...extraWonOpps];
+
+  const maxWonValueByContact = new Map<string, number>();
+  for (const o of ds.opportunities) {
+    if (!o.contactId || !isWonOppStatus(o.status)) continue;
+    const val = parseMoney(o.monetaryValue);
+    if (val > (maxWonValueByContact.get(o.contactId) ?? 0)) {
+      maxWonValueByContact.set(o.contactId, val);
+    }
+  }
 
   const statusMap = (raw?: string): OrderStatus => {
     const s = (raw ?? "").toLowerCase();
@@ -1025,7 +1085,11 @@ export async function getOrdersData(): Promise<Order[]> {
   return salesOpps
     .map((o): Order => {
       const contact = (o.contactId ? contactById.get(o.contactId) : undefined) || (o as any).contact;
-      const naturalCourseName = extractContactCourse(contact, o, mapping);
+      const maxWonVal = o.contactId ? maxWonValueByContact.get(o.contactId) : undefined;
+      const oppForCalc =
+        maxWonVal && !parseMoney(o.monetaryValue) ? { ...o, monetaryValue: maxWonVal } : o;
+
+      const naturalCourseName = extractContactCourse(contact, oppForCalc, mapping);
       const displayId = `#${o.id.slice(-6).toUpperCase()}`;
 
       const override =
@@ -1033,26 +1097,20 @@ export async function getOrdersData(): Promise<Order[]> {
         orderOverridesMap.get(displayId) ??
         orderOverridesMap.get(displayId.replace(/^#/, ""));
 
-      // Resolver abono y saldo natural desde el contacto/oportunidad
-      let naturalDeposit = 0;
-      let naturalSaldo = 0;
-      if (contact) {
-        const resolved = resolveCourseAndPayment(contact, o, mapping);
-        naturalDeposit = resolved.deposit;
-        naturalSaldo = resolved.saldo;
-      }
+      // Resolver total, abono y saldo con la misma lógica exacta que Consolidados (resolveCourseAndPayment)
+      const resolved = contact ? resolveCourseAndPayment(contact, oppForCalc, mapping) : null;
+      const naturalTotal = resolved ? resolved.total : parseMoney(oppForCalc.monetaryValue);
+      const naturalDeposit = resolved
+        ? resolved.deposit
+        : isWonOppStatus(o.status)
+          ? naturalTotal
+          : 0;
 
       const totalAmount =
-        override?.amount !== undefined
-          ? override.amount
-          : Number(o.monetaryValue || 0);
+        override?.amount !== undefined ? override.amount : naturalTotal;
 
       const deposit =
-        override?.deposit !== undefined
-          ? override.deposit
-          : naturalDeposit > 0
-            ? naturalDeposit
-            : totalAmount;
+        override?.deposit !== undefined ? override.deposit : naturalDeposit;
 
       const saldo = Math.max(0, totalAmount - deposit);
 
@@ -1072,14 +1130,24 @@ export async function getOrdersData(): Promise<Order[]> {
       const finalAdvisor = override?.advisor || naturalAdvisorName;
       const finalAdvisorId = override?.advisorId ?? naturalAssignedId;
 
+      const baseStatus = statusMap(o.status);
       const effectiveStatus: OrderStatus =
-        statusMap(o.status) === "Reembolsado"
+        baseStatus === "Reembolsado"
           ? "Reembolsado"
-          : statusMap(o.status) === "Fallido"
+          : baseStatus === "Fallido"
             ? "Fallido"
             : saldo > 0
               ? "Pendiente"
-              : "Pagado";
+              : baseStatus === "Pendiente" && totalAmount === 0 && deposit === 0
+                ? "Pendiente"
+                : "Pagado";
+
+      const oppClosed = isWonOppStatus(o.status) || isLostOppStatus(o.status);
+      const effectiveDate = toISODate(
+        oppClosed
+          ? (o.lastStatusChangeAt || o.updatedAt || o.createdAt)
+          : (o.createdAt || o.updatedAt),
+      );
 
       const order: Order = {
         id: displayId,
@@ -1087,7 +1155,7 @@ export async function getOrdersData(): Promise<Order[]> {
         customer: o.contactName || (contact ? fullName(contact) : "—"),
         email: contact?.email ?? "",
         phone: contact?.phone ?? "",
-        date: toISODate(o.createdAt || o.updatedAt),
+        date: effectiveDate,
         amount: totalAmount,
         deposit,
         saldo,
@@ -1129,7 +1197,7 @@ export async function getAdvisorsData(): Promise<NormalizedAdvisor[]> {
       .filter((l) =>
         l.oppStatus ? isWonOppStatus(l.oppStatus) : l.status === "Calificado",
       )
-      .reduce((s, l) => s + Number(l.deposit || l.total || 0), 0);
+      .reduce((s, l) => s + Number(l.deposit ?? l.total ?? 0), 0);
     return {
       id: u.id,
       name: u.name || `${u.firstName ?? ""} ${u.lastName ?? ""}`.trim() || u.email || "Asesor",

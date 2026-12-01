@@ -130,7 +130,7 @@ function AdvisorDetailPage() {
   // Suma total exacta de todos los pagos completos y abonos de los leads ganados
   const totalSalesAmount = useMemo(() => {
     return wonDetails.reduce((sum, d) => {
-      const paid = Number(d.lead.deposit || d.lead.total || 0);
+      const paid = Number(d.lead.deposit ?? d.lead.total ?? 0);
       return sum + paid;
     }, 0);
   }, [wonDetails]);

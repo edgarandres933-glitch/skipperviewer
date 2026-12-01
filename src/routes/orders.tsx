@@ -119,23 +119,31 @@ async function exportOrdersToExcel(
       "Cliente",
       "Email",
       "Teléfono",
-      "Fecha",
       "Curso / Programa",
-      "Importe ($)",
+      "Asesor",
+      "Fecha",
+      "Total ($)",
+      "Abono ($)",
+      "Saldo ($)",
       "Estado",
     ];
 
     const rows = orders.map((o) => {
       const rawCourse = ((o as any).course as string | undefined)?.trim();
       const course = rawCourse && !isStudentName(rawCourse, customerNamesSet) ? rawCourse : "—";
+      const deposit = o.deposit ?? o.amount;
+      const saldo = o.saldo ?? Math.max(0, o.amount - deposit);
       return [
         o.id,
         o.customer,
         o.email || "—",
         (o as any).phone || "—",
-        o.date,
         course,
+        o.advisor || "Sin asignar",
+        o.date,
         o.amount,
+        deposit,
+        saldo,
         o.status,
       ];
     });
@@ -385,9 +393,9 @@ function OrdersPage() {
           statusFilter === "Todos"
             ? true
             : statusFilter === "Pendiente"
-              ? orderSaldo > 0 || o.status === "Pendiente"
+              ? orderSaldo > 0
               : statusFilter === "Pagado"
-                ? orderSaldo === 0 && o.status !== "Reembolsado" && o.status !== "Fallido"
+                ? orderSaldo === 0 && o.status !== "Reembolsado" && o.status !== "Fallido" && (o.amount > 0 || (o.deposit ?? 0) > 0 || o.status === "Pagado")
                 : o.status === statusFilter;
 
         const rawCourse = ((o as any).course as string | undefined)?.trim();
@@ -408,6 +416,20 @@ function OrdersPage() {
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const current = Math.min(page, totalPages);
   const pageItems = filtered.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
+
+  const filteredTotals = useMemo(() => {
+    let totalProyectado = 0;
+    let totalRecaudado = 0;
+    let totalSaldo = 0;
+    for (const o of filtered) {
+      const dep = o.deposit ?? o.amount;
+      const sal = o.saldo ?? Math.max(0, o.amount - dep);
+      totalRecaudado += dep;
+      totalSaldo += sal;
+      totalProyectado += Math.max(o.amount, dep + sal);
+    }
+    return { totalProyectado, totalRecaudado, totalSaldo };
+  }, [filtered]);
 
   async function handleExport() {
     setExporting(true);
@@ -517,6 +539,30 @@ function OrdersPage() {
               </select>
             </div>
           )}
+        </div>
+
+        {/* Resumen financiero sincronizado de los pedidos filtrados */}
+        <div className="flex flex-wrap items-center gap-4 border-b border-border bg-muted/20 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">Recaudado (Abono):</span>
+            <span className="font-bold text-emerald-600 dark:text-emerald-400">
+              ${filteredTotals.totalRecaudado.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
+          <div className="h-3 w-px bg-border" />
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">Saldo por cobrar:</span>
+            <span className="font-bold text-amber-600 dark:text-amber-400">
+              ${filteredTotals.totalSaldo.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
+          <div className="h-3 w-px bg-border" />
+          <div className="flex items-center gap-1.5">
+            <span className="text-muted-foreground">Total proyectado:</span>
+            <span className="font-bold text-foreground">
+              ${filteredTotals.totalProyectado.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
         </div>
 
         {/* Tabla */}
