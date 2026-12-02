@@ -15,6 +15,11 @@ import {
   updateOrderAmount,
   updateOrderDetails,
   sendOrderPaymentReminder,
+  getOrderActivity,
+  addOrUpdateOrderTask,
+  removeOrderTaskItem,
+  createOrderAppointmentItem,
+  removeOrderAppointmentItem,
 } from "./ghl.server";
 
 export const fetchLeads = createServerFn({ method: "GET" }).handler(async () => {
@@ -122,4 +127,92 @@ export const sendOrderReminder = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     return sendOrderPaymentReminder(data);
+  });
+
+export const fetchOrderActivity = createServerFn({ method: "GET" })
+  .validator((data) =>
+    z
+      .object({
+        orderId: z.string(),
+        contactId: z.string().optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    return getOrderActivity(data.orderId, data.contactId);
+  });
+
+export const saveOrderTask = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        orderId: z.string(),
+        contactId: z.string().optional(),
+        assignedTo: z.string().optional(),
+        task: z.object({
+          id: z.string(),
+          ghlId: z.string().optional(),
+          title: z.string(),
+          dueDate: z.string().optional(),
+          completed: z.boolean().optional(),
+        }),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    return addOrUpdateOrderTask(data);
+  });
+
+export const deleteOrderTask = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        orderId: z.string(),
+        contactId: z.string().optional(),
+        taskId: z.string(),
+        ghlId: z.string().optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    return removeOrderTaskItem(data);
+  });
+
+export const saveOrderAppointment = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        orderId: z.string(),
+        contactId: z.string().optional(),
+        calendarId: z.string().optional(),
+        assignedUserId: z.string().optional(),
+        appointment: z.object({
+          id: z.string(),
+          ghlId: z.string().optional(),
+          calendarId: z.string().optional(),
+          title: z.string(),
+          date: z.string(),
+          time: z.string().optional(),
+          notes: z.string().optional(),
+          status: z.string().optional(),
+        }),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    return createOrderAppointmentItem(data);
+  });
+
+export const deleteOrderAppointment = createServerFn({ method: "POST" })
+  .validator((data) =>
+    z
+      .object({
+        orderId: z.string(),
+        appointmentId: z.string(),
+        ghlId: z.string().optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }) => {
+    return removeOrderAppointmentItem(data);
   });

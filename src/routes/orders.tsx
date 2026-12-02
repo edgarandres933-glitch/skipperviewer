@@ -1,11 +1,12 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
   Search,
   Download,
   Loader2,
+  RefreshCw,
   BookOpen,
   Pencil,
   Check,
@@ -39,7 +40,12 @@ import type { Order, OrderStatus, OrderTask, OrderAppointment } from "@/lib/dash
 import {
   useOrdersQuery,
   useAdvisorsQuery,
+  useOrderActivityQuery,
   useUpdateOrderDetailsMutation,
+  useUpsertOrderTaskMutation,
+  useDeleteOrderTaskMutation,
+  useCreateOrderAppointmentMutation,
+  useDeleteOrderAppointmentMutation,
   useSendOrderReminderMutation,
 } from "@/lib/ghl-hooks";
 import { useDateRange, inRange } from "@/lib/date-range";
@@ -196,6 +202,10 @@ function OrdersPage() {
   const { data: orders, isPending } = useOrdersQuery();
   const { data: advisors } = useAdvisorsQuery();
   const updateDetailsMutation = useUpdateOrderDetailsMutation();
+  const upsertTaskMutation = useUpsertOrderTaskMutation();
+  const deleteTaskMutation = useDeleteOrderTaskMutation();
+  const createAppointmentMutation = useCreateOrderAppointmentMutation();
+  const deleteAppointmentMutation = useDeleteOrderAppointmentMutation();
   const sendReminderMutation = useSendOrderReminderMutation();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<(typeof statusFilters)[number]>("Todos");
@@ -222,9 +232,23 @@ function OrdersPage() {
   const [newAppDate, setNewAppDate] = useState("");
   const [newAppTime, setNewAppTime] = useState("");
   const [newAppNotes, setNewAppNotes] = useState("");
+  const [newAppCalendarId, setNewAppCalendarId] = useState("");
 
   const [activeTab, setActiveTab] = useState<"valores" | "tareas" | "citas">("valores");
   const [isSavingDetails, setIsSavingDetails] = useState(false);
+  const [isSyncingActivity, setIsSyncingActivity] = useState(false);
+
+  const activityQuery = useOrderActivityQuery(editingOrder?.id, editingOrder?.contactId);
+  const calendars = activityQuery.data?.calendars ?? [];
+
+  useEffect(() => {
+    if (!editingOrder || !activityQuery.data) return;
+    setTasksList(activityQuery.data.tasks);
+    setAppointmentsList(activityQuery.data.appointments);
+    if (!newAppCalendarId && activityQuery.data.calendars.length > 0) {
+      setNewAppCalendarId(activityQuery.data.calendars[0].id);
+    }
+  }, [editingOrder?.id, activityQuery.data]);
 
   // Estado para modal de recordatorio SMS de saldo pendiente
   const [reminderOrder, setReminderOrder] = useState<Order | null>(null);
@@ -306,6 +330,8 @@ function OrdersPage() {
     setNewAppDate("");
     setNewAppTime("");
     setNewAppNotes("");
+    setNewAppCalendarId("");
+    setIsSyncingActivity(false);
   }
 
   function closeEditModal() {
@@ -317,58 +343,173 @@ function OrdersPage() {
     setSelectedAdvisorId("");
     setTasksList([]);
     setAppointmentsList([]);
+    setNewAppCalendarId("");
     setIsSavingDetails(false);
+    setIsSyncingActivity(false);
   }
 
-  function handleAddTask() {
+  async function handleAddTask() {
+    if (!editingOrder) return;
     if (!newTaskTitle.trim()) {
       toast.error("Ingresa una descripción para la tarea.");
       return;
     }
-    const task: OrderTask = {
+    const draftTask: OrderTask = {
       id: `task-${Date.now()}`,
       title: newTaskTitle.trim(),
       dueDate: newTaskDueDate || undefined,
       completed: false,
     };
-    setTasksList((prev) => [...prev, task]);
-    setNewTaskTitle("");
-    setNewTaskDueDate("");
-    toast.info("Tarea agregada a la lista.");
+    setIsSyncingActivity(true);
+    try {
+      const res = await upsertTaskMutation.mutateAsync({
+        orderId: editingOrder.id,
+        contactId: editingOrder.contactId,
+        assignedTo: selectedAdvisorId || editingOrder.advisorId || undefined,
+        task: draftTask,
+      });
+      const savedTask = res.task ?? draftTask;
+      setTasksList((prev) => [...prev, savedTask]);
+      setNewTaskTitle("");
+      setNewTaskDueDate("");
+      if (res.ghlSynced) {
+        toast.success("Tarea guardada y sincronizada en GoHighLevel.");
+      } else {
+        toast.warning(res.error ? `Guardada localmente (GHL: ${res.error})` : "Tarea guardada localmente.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudo guardar la tarea.");
+    } finally {
+      setIsSyncingActivity(false);
+    }
   }
 
-  function handleRemoveTask(id: string) {
+  async function handleRemoveTask(id: string) {
+    if (!editingOrder) return;
+    const target = tasksList.find((t) => t.id === id);
+    const prevList = tasksList;
     setTasksList((prev) => prev.filter((t) => t.id !== id));
+    setIsSyncingActivity(true);
+    try {
+      const res = await deleteTaskMutation.mutateAsync({
+        orderId: editingOrder.id,
+        contactId: editingOrder.contactId,
+        taskId: id,
+        ghlId: target?.ghlId,
+      });
+      if (res.ghlSynced) {
+        toast.success("Tarea eliminada en GoHighLevel.");
+      } else if (res.error) {
+        toast.warning(`Eliminada localmente (GHL: ${res.error})`);
+      } else {
+        toast.info("Tarea eliminada.");
+      }
+    } catch (err) {
+      setTasksList(prevList);
+      toast.error(err instanceof Error ? err.message : "No se pudo eliminar la tarea.");
+    } finally {
+      setIsSyncingActivity(false);
+    }
   }
 
-  function handleToggleTask(id: string) {
-    setTasksList((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, completed: !t.completed } : t)),
-    );
+  async function handleToggleTask(id: string) {
+    if (!editingOrder) return;
+    const target = tasksList.find((t) => t.id === id);
+    if (!target) return;
+    const updatedTask: OrderTask = { ...target, completed: !target.completed };
+    const prevList = tasksList;
+    setTasksList((prev) => prev.map((t) => (t.id === id ? updatedTask : t)));
+    setIsSyncingActivity(true);
+    try {
+      const res = await upsertTaskMutation.mutateAsync({
+        orderId: editingOrder.id,
+        contactId: editingOrder.contactId,
+        assignedTo: selectedAdvisorId || editingOrder.advisorId || undefined,
+        task: updatedTask,
+      });
+      if (res.task) {
+        setTasksList((prev) => prev.map((t) => (t.id === id ? res.task : t)));
+      }
+      if (res.ghlSynced) {
+        toast.success(updatedTask.completed ? "Tarea completada en GoHighLevel." : "Tarea reabierta en GoHighLevel.");
+      } else if (res.error) {
+        toast.warning(`Actualizada localmente (GHL: ${res.error})`);
+      }
+    } catch (err) {
+      setTasksList(prevList);
+      toast.error(err instanceof Error ? err.message : "No se pudo actualizar la tarea.");
+    } finally {
+      setIsSyncingActivity(false);
+    }
   }
 
-  function handleAddAppointment() {
+  async function handleAddAppointment() {
+    if (!editingOrder) return;
     if (!newAppTitle.trim() || !newAppDate) {
       toast.error("Por favor completa el título y la fecha de la cita.");
       return;
     }
-    const app: OrderAppointment = {
+    const chosenCalendarId = newAppCalendarId || calendars[0]?.id || undefined;
+    const draftApp: OrderAppointment = {
       id: `app-${Date.now()}`,
       title: newAppTitle.trim(),
       date: newAppDate,
       time: newAppTime || undefined,
       notes: newAppNotes.trim() || undefined,
+      calendarId: chosenCalendarId,
     };
-    setAppointmentsList((prev) => [...prev, app]);
-    setNewAppTitle("");
-    setNewAppDate("");
-    setNewAppTime("");
-    setNewAppNotes("");
-    toast.info("Cita agregada a la lista.");
+    setIsSyncingActivity(true);
+    try {
+      const res = await createAppointmentMutation.mutateAsync({
+        orderId: editingOrder.id,
+        contactId: editingOrder.contactId,
+        calendarId: chosenCalendarId,
+        assignedUserId: selectedAdvisorId || editingOrder.advisorId || undefined,
+        appointment: draftApp,
+      });
+      const savedApp = res.appointment ?? draftApp;
+      setAppointmentsList((prev) => [...prev, savedApp]);
+      setNewAppTitle("");
+      setNewAppDate("");
+      setNewAppTime("");
+      setNewAppNotes("");
+      if (res.ghlSynced) {
+        toast.success("Cita creada y sincronizada en GoHighLevel.");
+      } else {
+        toast.warning(res.error ? `Cita guardada localmente (GHL: ${res.error})` : "Cita guardada localmente.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudo crear la cita.");
+    } finally {
+      setIsSyncingActivity(false);
+    }
   }
 
-  function handleRemoveAppointment(id: string) {
+  async function handleRemoveAppointment(id: string) {
+    if (!editingOrder) return;
+    const target = appointmentsList.find((a) => a.id === id);
+    const prevList = appointmentsList;
     setAppointmentsList((prev) => prev.filter((a) => a.id !== id));
+    setIsSyncingActivity(true);
+    try {
+      const res = await deleteAppointmentMutation.mutateAsync({
+        orderId: editingOrder.id,
+        appointmentId: id,
+        ghlId: target?.ghlId,
+      });
+      if (res.ghlSynced) {
+        toast.success("Cita eliminada en GoHighLevel.");
+      } else if (res.error) {
+        toast.warning(`Eliminada localmente (GHL: ${res.error})`);
+      } else {
+        toast.info("Cita eliminada.");
+      }
+    } catch (err) {
+      setAppointmentsList(prevList);
+      toast.error(err instanceof Error ? err.message : "No se pudo eliminar la cita.");
+    } finally {
+      setIsSyncingActivity(false);
+    }
   }
 
   async function handleSaveOrder(e?: React.FormEvent) {
@@ -1049,28 +1190,55 @@ function OrdersPage() {
                 <div className="space-y-3 pt-1">
                   {/* Formulario rápido para nueva tarea */}
                   <div className="rounded-lg border border-border/80 bg-muted/20 p-3 space-y-2">
-                    <p className="text-xs font-semibold text-foreground">Agregar nueva tarea</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-foreground">Agregar nueva tarea</p>
+                      <div className="flex items-center gap-2">
+                        {(activityQuery.isFetching || isSyncingActivity) && (
+                          <span className="text-[10px] text-primary flex items-center gap-1">
+                            <Loader2 className="size-3 animate-spin" />
+                            Sincronizando...
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => activityQuery.refetch()}
+                          disabled={activityQuery.isFetching || isSyncingActivity}
+                          className="text-[11px] text-muted-foreground hover:text-foreground inline-flex items-center gap-1 disabled:opacity-50"
+                          title="Actualizar tareas desde GoHighLevel"
+                        >
+                          <RefreshCw className={cn("size-3", activityQuery.isFetching && "animate-spin")} />
+                          <span>Sincronizar</span>
+                        </button>
+                      </div>
+                    </div>
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
                         type="text"
                         value={newTaskTitle}
                         onChange={(e) => setNewTaskTitle(e.target.value)}
+                        disabled={isSyncingActivity}
                         placeholder="Ej: Enviar enlace de acceso a clases"
-                        className="h-8 flex-1 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                        className="h-8 flex-1 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
                       />
                       <input
                         type="date"
                         value={newTaskDueDate}
                         onChange={(e) => setNewTaskDueDate(e.target.value)}
-                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                        disabled={isSyncingActivity}
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
                       />
                       <Button
                         type="button"
                         size="sm"
                         onClick={handleAddTask}
+                        disabled={isSyncingActivity}
                         className="h-8 text-xs gap-1"
                       >
-                        <Plus className="size-3.5" />
+                        {isSyncingActivity ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="size-3.5" />
+                        )}
                         <span>Añadir</span>
                       </Button>
                     </div>
@@ -1078,7 +1246,12 @@ function OrdersPage() {
 
                   {/* Lista de tareas */}
                   <div className="space-y-1.5 max-h-[220px] overflow-y-auto">
-                    {tasksList.length === 0 ? (
+                    {activityQuery.isLoading && tasksList.length === 0 ? (
+                      <p className="text-xs text-center py-6 text-muted-foreground flex items-center justify-center gap-1.5">
+                        <Loader2 className="size-3.5 animate-spin" />
+                        Cargando tareas desde GoHighLevel...
+                      </p>
+                    ) : tasksList.length === 0 ? (
                       <p className="text-xs text-center py-6 text-muted-foreground italic">
                         No hay tareas pendientes registradas para este pedido.
                       </p>
@@ -1092,8 +1265,9 @@ function OrdersPage() {
                             <input
                               type="checkbox"
                               checked={!!t.completed}
+                              disabled={isSyncingActivity}
                               onChange={() => handleToggleTask(t.id)}
-                              className="size-4 rounded border-input text-primary focus:ring-primary cursor-pointer"
+                              className="size-4 rounded border-input text-primary focus:ring-primary cursor-pointer disabled:opacity-50"
                             />
                             <span
                               className={cn(
@@ -1103,6 +1277,11 @@ function OrdersPage() {
                             >
                               {t.title}
                             </span>
+                            {t.ghlId && (
+                              <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
+                                GHL
+                              </span>
+                            )}
                           </div>
                           {t.dueDate && (
                             <span className="text-[10px] text-muted-foreground shrink-0 bg-muted px-1.5 py-0.5 rounded flex items-center gap-1">
@@ -1112,8 +1291,9 @@ function OrdersPage() {
                           )}
                           <button
                             type="button"
+                            disabled={isSyncingActivity}
                             onClick={() => handleRemoveTask(t.id)}
-                            className="text-muted-foreground hover:text-destructive transition-colors p-1"
+                            className="text-muted-foreground hover:text-destructive transition-colors p-1 disabled:opacity-50"
                             title="Eliminar tarea"
                           >
                             <Trash2 className="size-3.5" />
@@ -1130,34 +1310,81 @@ function OrdersPage() {
                 <div className="space-y-3 pt-1">
                   {/* Formulario para nueva cita */}
                   <div className="rounded-lg border border-border/80 bg-muted/20 p-3 space-y-2">
-                    <p className="text-xs font-semibold text-foreground">Programar nueva cita</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-foreground">Programar nueva cita</p>
+                      <div className="flex items-center gap-2">
+                        {(activityQuery.isFetching || isSyncingActivity) && (
+                          <span className="text-[10px] text-primary flex items-center gap-1">
+                            <Loader2 className="size-3 animate-spin" />
+                            Sincronizando...
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => activityQuery.refetch()}
+                          disabled={activityQuery.isFetching || isSyncingActivity}
+                          className="text-[11px] text-muted-foreground hover:text-foreground inline-flex items-center gap-1 disabled:opacity-50"
+                          title="Actualizar citas desde GoHighLevel"
+                        >
+                          <RefreshCw className={cn("size-3", activityQuery.isFetching && "animate-spin")} />
+                          <span>Sincronizar</span>
+                        </button>
+                      </div>
+                    </div>
+                    {calendars.length > 0 && (
+                      <div className="space-y-1">
+                        <label className="text-[11px] text-muted-foreground font-medium block">
+                          Calendario de GoHighLevel
+                        </label>
+                        <select
+                          value={newAppCalendarId}
+                          onChange={(e) => setNewAppCalendarId(e.target.value)}
+                          disabled={isSyncingActivity}
+                          className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
+                        >
+                          {calendars.map((cal) => (
+                            <option key={cal.id} value={cal.id}>
+                              {cal.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <input
                         type="text"
                         value={newAppTitle}
                         onChange={(e) => setNewAppTitle(e.target.value)}
+                        disabled={isSyncingActivity}
                         placeholder="Ej: Llamada de inducción"
-                        className="h-8 col-span-1 sm:col-span-3 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                        className="h-8 col-span-1 sm:col-span-3 rounded-md border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
                       />
                       <input
                         type="date"
                         value={newAppDate}
                         onChange={(e) => setNewAppDate(e.target.value)}
-                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                        disabled={isSyncingActivity}
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
                       />
                       <input
                         type="time"
                         value={newAppTime}
                         onChange={(e) => setNewAppTime(e.target.value)}
-                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                        disabled={isSyncingActivity}
+                        className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
                       />
                       <Button
                         type="button"
                         size="sm"
                         onClick={handleAddAppointment}
+                        disabled={isSyncingActivity}
                         className="h-8 text-xs gap-1"
                       >
-                        <Plus className="size-3.5" />
+                        {isSyncingActivity ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <Plus className="size-3.5" />
+                        )}
                         <span>Añadir cita</span>
                       </Button>
                     </div>
@@ -1165,14 +1392,20 @@ function OrdersPage() {
                       type="text"
                       value={newAppNotes}
                       onChange={(e) => setNewAppNotes(e.target.value)}
+                      disabled={isSyncingActivity}
                       placeholder="Notas adicionales (opcional): Zoom, temario, etc."
-                      className="h-7 w-full rounded-md border border-input/60 bg-muted/20 px-2.5 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                      className="h-7 w-full rounded-md border border-input/60 bg-muted/20 px-2.5 text-[11px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-60"
                     />
                   </div>
 
                   {/* Lista de citas */}
                   <div className="space-y-1.5 max-h-[220px] overflow-y-auto">
-                    {appointmentsList.length === 0 ? (
+                    {activityQuery.isLoading && appointmentsList.length === 0 ? (
+                      <p className="text-xs text-center py-6 text-muted-foreground flex items-center justify-center gap-1.5">
+                        <Loader2 className="size-3.5 animate-spin" />
+                        Cargando citas desde GoHighLevel...
+                      </p>
+                    ) : appointmentsList.length === 0 ? (
                       <p className="text-xs text-center py-6 text-muted-foreground italic">
                         No hay citas programadas para este cliente.
                       </p>
@@ -1184,8 +1417,18 @@ function OrdersPage() {
                         >
                           <div className="space-y-0.5 flex-1 min-w-0">
                             <p className="font-semibold text-foreground flex items-center gap-1.5">
-                              <Calendar className="size-3 text-primary" />
+                              <Calendar className="size-3 text-primary shrink-0" />
                               <span className="truncate">{a.title}</span>
+                              {a.ghlId && (
+                                <span className="text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 shrink-0">
+                                  GHL
+                                </span>
+                              )}
+                              {a.status && (
+                                <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                                  {a.status}
+                                </span>
+                              )}
                             </p>
                             <p className="text-[11px] text-muted-foreground flex items-center gap-2">
                               <span>📅 {a.date}</span>
@@ -1199,8 +1442,9 @@ function OrdersPage() {
                           </div>
                           <button
                             type="button"
+                            disabled={isSyncingActivity}
                             onClick={() => handleRemoveAppointment(a.id)}
-                            className="text-muted-foreground hover:text-destructive transition-colors p-1"
+                            className="text-muted-foreground hover:text-destructive transition-colors p-1 disabled:opacity-50"
                             title="Eliminar cita"
                           >
                             <Trash2 className="size-3.5" />

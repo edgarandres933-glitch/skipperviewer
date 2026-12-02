@@ -15,6 +15,11 @@ import {
   saveOrderAmount,
   saveOrderDetails,
   sendOrderReminder,
+  fetchOrderActivity,
+  saveOrderTask,
+  deleteOrderTask,
+  saveOrderAppointment,
+  deleteOrderAppointment,
 } from "./ghl.functions";
 
 export const GHL_QUERY_KEYS = {
@@ -25,6 +30,7 @@ export const GHL_QUERY_KEYS = {
   dashboard: ["ghl", "dashboard"] as const,
   sourceStatus: ["ghl", "source-status"] as const,
   advisor: (id: string) => ["ghl", "advisor", id] as const,
+  orderActivity: (orderId: string) => ["ghl", "order-activity", orderId] as const,
 };
 
 // Los datos de la subcuenta se cachean 5 minutos en el cliente para que
@@ -139,12 +145,13 @@ export function useUpdateOrderDetailsMutation() {
       tasks?: any[];
       appointments?: any[];
     }) => fn({ data: variables }),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.dashboard });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.customers });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.advisors });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.leads });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orderActivity(variables.orderId) });
     },
   });
 }
@@ -161,6 +168,98 @@ export function useSendOrderReminderMutation() {
       message: string;
     }) => fn({ data: variables }),
     onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
+    },
+  });
+}
+
+export function useOrderActivityQuery(orderId?: string, contactId?: string) {
+  const fn = useServerFn(fetchOrderActivity);
+  return useQuery({
+    queryKey: GHL_QUERY_KEYS.orderActivity(orderId || ""),
+    queryFn: () => fn({ data: { orderId: orderId!, contactId } }),
+    enabled: !!orderId,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+}
+
+export function useUpsertOrderTaskMutation() {
+  const fn = useServerFn(saveOrderTask);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (variables: {
+      orderId: string;
+      contactId?: string;
+      assignedTo?: string;
+      task: { id: string; ghlId?: string; title: string; dueDate?: string; completed?: boolean };
+    }) => fn({ data: variables }),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orderActivity(variables.orderId) });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
+    },
+  });
+}
+
+export function useDeleteOrderTaskMutation() {
+  const fn = useServerFn(deleteOrderTask);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (variables: {
+      orderId: string;
+      contactId?: string;
+      taskId: string;
+      ghlId?: string;
+    }) => fn({ data: variables }),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orderActivity(variables.orderId) });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
+    },
+  });
+}
+
+export function useCreateOrderAppointmentMutation() {
+  const fn = useServerFn(saveOrderAppointment);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (variables: {
+      orderId: string;
+      contactId?: string;
+      calendarId?: string;
+      assignedUserId?: string;
+      appointment: {
+        id: string;
+        ghlId?: string;
+        calendarId?: string;
+        title: string;
+        date: string;
+        time?: string;
+        notes?: string;
+        status?: string;
+      };
+    }) => fn({ data: variables }),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orderActivity(variables.orderId) });
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
+    },
+  });
+}
+
+export function useDeleteOrderAppointmentMutation() {
+  const fn = useServerFn(deleteOrderAppointment);
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (variables: {
+      orderId: string;
+      appointmentId: string;
+      ghlId?: string;
+    }) => fn({ data: variables }),
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orderActivity(variables.orderId) });
       queryClient.invalidateQueries({ queryKey: GHL_QUERY_KEYS.orders });
     },
   });

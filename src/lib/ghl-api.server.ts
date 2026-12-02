@@ -397,6 +397,199 @@ export async function sendContactSms(
   }
 }
 
+export interface RawGhlTask {
+  id: string;
+  title: string;
+  body?: string;
+  dueDate?: string;
+  completed?: boolean;
+  assignedTo?: string;
+}
+
+export interface RawGhlCalendar {
+  id: string;
+  name: string;
+}
+
+export interface RawGhlAppointment {
+  id: string;
+  calendarId?: string;
+  contactId?: string;
+  title?: string;
+  startTime?: string;
+  endTime?: string;
+  appointmentStatus?: string;
+  notes?: string;
+  deleted?: boolean;
+}
+
+export async function fetchContactTasks(contactId: string): Promise<RawGhlTask[]> {
+  try {
+    const res = await ghlFetch<{ tasks?: RawGhlTask[] }>(`/contacts/${contactId}/tasks`);
+    return res.tasks ?? [];
+  } catch (err: any) {
+    console.warn(`[GHL] No se pudieron obtener tareas de ${contactId}:`, err?.message || err);
+    return [];
+  }
+}
+
+export async function createContactTask(
+  contactId: string,
+  task: { title: string; dueDate?: string; completed?: boolean; assignedTo?: string },
+): Promise<{ ok: boolean; task?: RawGhlTask; error?: string }> {
+  try {
+    const dueIso = task.dueDate
+      ? `${task.dueDate.slice(0, 10)}T17:00:00.000Z`
+      : new Date(Date.now() + 86400_000).toISOString();
+    const body: Record<string, any> = {
+      title: task.title,
+      dueDate: dueIso,
+      completed: Boolean(task.completed),
+    };
+    if (task.assignedTo) body.assignedTo = task.assignedTo;
+    const res = await ghlFetch<{ task?: RawGhlTask }>(`/contacts/${contactId}/tasks`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { ok: true, task: res.task };
+  } catch (err: any) {
+    console.error(`[GHL] Error al crear tarea en contacto ${contactId}:`, err?.message || err);
+    return { ok: false, error: err?.message || "Error al crear tarea en GoHighLevel" };
+  }
+}
+
+export async function updateContactTask(
+  contactId: string,
+  taskId: string,
+  updates: { title?: string; dueDate?: string; completed?: boolean },
+): Promise<{ ok: boolean; task?: RawGhlTask; error?: string }> {
+  try {
+    const body: Record<string, any> = {};
+    if (updates.title !== undefined) body.title = updates.title;
+    if (updates.completed !== undefined) body.completed = updates.completed;
+    if (updates.dueDate) body.dueDate = `${updates.dueDate.slice(0, 10)}T17:00:00.000Z`;
+    const res = await ghlFetch<{ task?: RawGhlTask }>(
+      `/contacts/${contactId}/tasks/${taskId}`,
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
+    );
+    return { ok: true, task: res.task };
+  } catch (err: any) {
+    console.error(`[GHL] Error al actualizar tarea ${taskId}:`, err?.message || err);
+    return { ok: false, error: err?.message || "Error al actualizar tarea en GoHighLevel" };
+  }
+}
+
+export async function deleteContactTask(
+  contactId: string,
+  taskId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await ghlFetch(`/contacts/${contactId}/tasks/${taskId}`, { method: "DELETE" });
+    return { ok: true };
+  } catch (err: any) {
+    console.error(`[GHL] Error al eliminar tarea ${taskId}:`, err?.message || err);
+    return { ok: false, error: err?.message || "Error al eliminar tarea en GoHighLevel" };
+  }
+}
+
+export async function fetchCalendars(): Promise<RawGhlCalendar[]> {
+  try {
+    const res = await ghlFetch<{ calendars?: RawGhlCalendar[] }>(
+      `/calendars/?locationId=${encodeURIComponent(LOCATION_ID)}`,
+    );
+    return res.calendars ?? [];
+  } catch (err: any) {
+    console.warn("[GHL] No se pudieron obtener calendarios:", err?.message || err);
+    return [];
+  }
+}
+
+export async function fetchContactAppointments(contactId: string): Promise<RawGhlAppointment[]> {
+  try {
+    const res = await ghlFetch<{ events?: RawGhlAppointment[] }>(
+      `/contacts/${contactId}/appointments`,
+    );
+    return (res.events ?? []).filter((e) => !e.deleted);
+  } catch (err: any) {
+    console.warn(`[GHL] No se pudieron obtener citas de ${contactId}:`, err?.message || err);
+    return [];
+  }
+}
+
+export async function createContactAppointment(params: {
+  contactId: string;
+  calendarId?: string;
+  title: string;
+  date: string;
+  time?: string;
+  notes?: string;
+  assignedUserId?: string;
+}): Promise<{ ok: boolean; appointment?: any; error?: string }> {
+  try {
+    let calendarId = params.calendarId;
+    if (!calendarId) {
+      const cals = await fetchCalendars();
+      calendarId = cals[0]?.id;
+    }
+    if (!calendarId) {
+      return { ok: false, error: "No hay calendarios configurados en GoHighLevel." };
+    }
+
+    const timePart = params.time && /^\d{2}:\d{2}$/.test(params.time) ? params.time : "09:00";
+    const [hhStr, mmStr] = timePart.split(":");
+    const startDate = new Date(`${params.date.slice(0, 10)}T${hhStr}:${mmStr}:00-05:00`);
+    const endDate = new Date(startDate.getTime() + 30 * 60_000);
+
+    const fmtOffset = (d: Date) => {
+      // Formatear con offset -05:00 (Ecuador/Colombia/Lima)
+      const local = new Date(d.getTime() - 5 * 3600_000);
+      return local.toISOString().slice(0, 19) + "-05:00";
+    };
+
+    const body: Record<string, any> = {
+      calendarId,
+      locationId: LOCATION_ID,
+      contactId: params.contactId,
+      startTime: fmtOffset(startDate),
+      endTime: fmtOffset(endDate),
+      title: params.title,
+      appointmentStatus: "confirmed",
+      ignoreDateRange: true,
+      ignoreFreeSlotValidation: true,
+      toNotify: false,
+    };
+    if (params.notes) body.notes = params.notes;
+    if (params.assignedUserId) body.assignedUserId = params.assignedUserId;
+
+    const res = await ghlFetch<any>("/calendars/events/appointments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { ok: true, appointment: res };
+  } catch (err: any) {
+    console.error(`[GHL] Error al crear cita para contacto ${params.contactId}:`, err?.message || err);
+    return { ok: false, error: err?.message || "Error al crear cita en GoHighLevel" };
+  }
+}
+
+export async function deleteContactAppointment(
+  eventId: string,
+): Promise<{ ok: boolean; error?: string }> {
+  try {
+    await ghlFetch(`/calendars/events/${eventId}`, { method: "DELETE" });
+    return { ok: true };
+  } catch (err: any) {
+    console.error(`[GHL] Error al eliminar cita ${eventId}:`, err?.message || err);
+    return { ok: false, error: err?.message || "Error al eliminar cita en GoHighLevel" };
+  }
+}
+
 /** Utilidad: captura errores de una promesa devolviendo un fallback. */
 export async function safe<T>(p: Promise<T>, fallback: T): Promise<T> {
   try {

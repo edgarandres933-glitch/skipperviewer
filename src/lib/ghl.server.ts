@@ -15,6 +15,14 @@ import {
   updateOpportunityAmount,
   updateOpportunityDetails,
   sendContactSms,
+  fetchContactTasks,
+  createContactTask,
+  updateContactTask,
+  deleteContactTask,
+  fetchCalendars,
+  fetchContactAppointments,
+  createContactAppointment,
+  deleteContactAppointment,
   safe,
   type RawContact,
   type RawOpportunity,
@@ -955,6 +963,280 @@ function saveAmountOverrides() {
 // Cargar al inicio
 loadAmountOverrides();
 
+function parseGhlDateTime(raw?: string): { date: string; time?: string } {
+  if (!raw) return { date: "" };
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+  if (match) {
+    return { date: match[1]!, time: match[2] };
+  }
+  const dateOnly = raw.slice(0, 10);
+  return { date: /^\d{4}-\d{2}-\d{2}$/.test(dateOnly) ? dateOnly : "" };
+}
+
+function findOppByOrderId(opps: RawOpportunity[], orderIdOrRawId: string): RawOpportunity | undefined {
+  const cleanId = orderIdOrRawId.replace(/^#/, "").toUpperCase();
+  return opps.find(
+    (o) =>
+      o.id === orderIdOrRawId ||
+      o.id.toUpperCase().endsWith(cleanId) ||
+      `#${o.id.slice(-6).toUpperCase()}` === orderIdOrRawId,
+  );
+}
+
+function saveOverrideForOpp(
+  orderIdOrRawId: string,
+  targetOpp: RawOpportunity | undefined,
+  updated: OrderOverrideData,
+) {
+  const key = targetOpp ? targetOpp.id : orderIdOrRawId;
+  orderOverridesMap.set(key, updated);
+  orderOverridesMap.set(orderIdOrRawId, updated);
+  if (targetOpp) {
+    orderOverridesMap.set(`#${targetOpp.id.slice(-6).toUpperCase()}`, updated);
+  }
+  saveAmountOverrides();
+}
+
+export async function getOrderActivity(
+  orderIdOrRawId: string,
+  contactIdParam?: string,
+): Promise<{
+  tasks: OrderTask[];
+  appointments: OrderAppointment[];
+  calendars: { id: string; name: string }[];
+}> {
+  loadAmountOverrides();
+  const ds = await getDataset();
+  const targetOpp = findOppByOrderId(ds.opportunities, orderIdOrRawId);
+  const contactId = contactIdParam || targetOpp?.contactId || "";
+
+  const key = targetOpp ? targetOpp.id : orderIdOrRawId;
+  const existing =
+    orderOverridesMap.get(key) ||
+    orderOverridesMap.get(orderIdOrRawId) ||
+    (targetOpp ? orderOverridesMap.get(`#${targetOpp.id.slice(-6).toUpperCase()}`) : undefined) ||
+    {};
+
+  const [ghlTasks, ghlAppts, calendars] = await Promise.all([
+    contactId ? fetchContactTasks(contactId) : Promise.resolve([]),
+    contactId ? fetchContactAppointments(contactId) : Promise.resolve([]),
+    fetchCalendars(),
+  ]);
+
+  const mappedGhlTasks: OrderTask[] = ghlTasks.map((t) => ({
+    id: `ghl-task-${t.id}`,
+    ghlId: t.id,
+    title: t.title,
+    dueDate: t.dueDate ? t.dueDate.slice(0, 10) : undefined,
+    completed: Boolean(t.completed),
+  }));
+  const ghlTaskIds = new Set(mappedGhlTasks.map((t) => t.ghlId));
+  const localOnlyTasks = (existing.tasks ?? []).filter(
+    (t) => !t.ghlId || !ghlTaskIds.has(t.ghlId),
+  );
+  // Evitar mostrar tareas ya borradas en GHL si tenían ghlId
+  const tasks = [
+    ...mappedGhlTasks,
+    ...localOnlyTasks.filter((t) => !t.ghlId),
+  ];
+
+  const mappedGhlAppts: OrderAppointment[] = ghlAppts.map((a) => {
+    const dt = parseGhlDateTime(a.startTime);
+    return {
+      id: `ghl-app-${a.id}`,
+      ghlId: a.id,
+      calendarId: a.calendarId,
+      title: (a.title || "").trim() || "Cita agendada",
+      date: dt.date || toISODate(a.startTime),
+      time: dt.time,
+      notes: a.notes,
+      status: a.appointmentStatus,
+    };
+  });
+  const ghlApptIds = new Set(mappedGhlAppts.map((a) => a.ghlId));
+  const localOnlyAppts = (existing.appointments ?? []).filter(
+    (a) => !a.ghlId || !ghlApptIds.has(a.ghlId),
+  );
+  const appointments = [
+    ...mappedGhlAppts,
+    ...localOnlyAppts.filter((a) => !a.ghlId),
+  ];
+
+  return { tasks, appointments, calendars };
+}
+
+export async function addOrUpdateOrderTask(params: {
+  orderId: string;
+  contactId?: string;
+  task: OrderTask;
+  assignedTo?: string;
+}): Promise<{ ok: boolean; task: OrderTask; ghlSynced: boolean; error?: string }> {
+  loadAmountOverrides();
+  const ds = await getDataset();
+  const targetOpp = findOppByOrderId(ds.opportunities, params.orderId);
+  const contactId = params.contactId || targetOpp?.contactId || "";
+
+  let savedTask: OrderTask = { ...params.task };
+  let ghlSynced = false;
+  let errorMsg: string | undefined;
+
+  if (contactId) {
+    if (savedTask.ghlId) {
+      const res = await updateContactTask(contactId, savedTask.ghlId, {
+        title: savedTask.title,
+        dueDate: savedTask.dueDate,
+        completed: savedTask.completed,
+      });
+      ghlSynced = res.ok;
+      if (!res.ok) errorMsg = res.error;
+    } else {
+      const res = await createContactTask(contactId, {
+        title: savedTask.title,
+        dueDate: savedTask.dueDate,
+        completed: savedTask.completed,
+        assignedTo: params.assignedTo || targetOpp?.assignedTo || undefined,
+      });
+      if (res.ok && res.task?.id) {
+        savedTask = {
+          ...savedTask,
+          id: `ghl-task-${res.task.id}`,
+          ghlId: res.task.id,
+        };
+        ghlSynced = true;
+      } else {
+        errorMsg = res.error;
+      }
+    }
+  }
+
+  const key = targetOpp ? targetOpp.id : params.orderId;
+  const existing = orderOverridesMap.get(key) || orderOverridesMap.get(params.orderId) || {};
+  const currentTasks = existing.tasks ?? [];
+  const idx = currentTasks.findIndex(
+    (t) =>
+      t.id === params.task.id ||
+      (savedTask.ghlId && t.ghlId === savedTask.ghlId),
+  );
+  const nextTasks =
+    idx >= 0
+      ? currentTasks.map((t, i) => (i === idx ? savedTask : t))
+      : [...currentTasks, savedTask];
+
+  saveOverrideForOpp(params.orderId, targetOpp, { ...existing, tasks: nextTasks });
+  return { ok: true, task: savedTask, ghlSynced, error: errorMsg };
+}
+
+export async function removeOrderTaskItem(params: {
+  orderId: string;
+  contactId?: string;
+  taskId: string;
+  ghlId?: string;
+}): Promise<{ ok: boolean; ghlSynced: boolean; error?: string }> {
+  loadAmountOverrides();
+  const ds = await getDataset();
+  const targetOpp = findOppByOrderId(ds.opportunities, params.orderId);
+  const contactId = params.contactId || targetOpp?.contactId || "";
+
+  let ghlSynced = false;
+  let errorMsg: string | undefined;
+  const ghlTaskId =
+    params.ghlId ||
+    (params.taskId.startsWith("ghl-task-") ? params.taskId.slice("ghl-task-".length) : undefined);
+
+  if (contactId && ghlTaskId) {
+    const res = await deleteContactTask(contactId, ghlTaskId);
+    ghlSynced = res.ok;
+    if (!res.ok) errorMsg = res.error;
+  }
+
+  const key = targetOpp ? targetOpp.id : params.orderId;
+  const existing = orderOverridesMap.get(key) || orderOverridesMap.get(params.orderId) || {};
+  const nextTasks = (existing.tasks ?? []).filter(
+    (t) => t.id !== params.taskId && (!ghlTaskId || t.ghlId !== ghlTaskId),
+  );
+  saveOverrideForOpp(params.orderId, targetOpp, { ...existing, tasks: nextTasks });
+  return { ok: true, ghlSynced, error: errorMsg };
+}
+
+export async function createOrderAppointmentItem(params: {
+  orderId: string;
+  contactId?: string;
+  calendarId?: string;
+  appointment: OrderAppointment;
+  assignedUserId?: string;
+}): Promise<{ ok: boolean; appointment: OrderAppointment; ghlSynced: boolean; error?: string }> {
+  loadAmountOverrides();
+  const ds = await getDataset();
+  const targetOpp = findOppByOrderId(ds.opportunities, params.orderId);
+  const contactId = params.contactId || targetOpp?.contactId || "";
+
+  let savedApp: OrderAppointment = { ...params.appointment };
+  let ghlSynced = false;
+  let errorMsg: string | undefined;
+
+  if (contactId) {
+    const res = await createContactAppointment({
+      contactId,
+      calendarId: params.calendarId || savedApp.calendarId,
+      title: savedApp.title,
+      date: savedApp.date,
+      time: savedApp.time,
+      notes: savedApp.notes,
+      assignedUserId: params.assignedUserId || targetOpp?.assignedTo || undefined,
+    });
+    if (res.ok && res.appointment?.id) {
+      savedApp = {
+        ...savedApp,
+        id: `ghl-app-${res.appointment.id}`,
+        ghlId: res.appointment.id,
+        calendarId: res.appointment.calendarId || params.calendarId,
+        status: res.appointment.appointmentStatus || "confirmed",
+      };
+      ghlSynced = true;
+    } else {
+      errorMsg = res.error;
+    }
+  }
+
+  const key = targetOpp ? targetOpp.id : params.orderId;
+  const existing = orderOverridesMap.get(key) || orderOverridesMap.get(params.orderId) || {};
+  const nextAppts = [...(existing.appointments ?? []), savedApp];
+  saveOverrideForOpp(params.orderId, targetOpp, { ...existing, appointments: nextAppts });
+  return { ok: true, appointment: savedApp, ghlSynced, error: errorMsg };
+}
+
+export async function removeOrderAppointmentItem(params: {
+  orderId: string;
+  appointmentId: string;
+  ghlId?: string;
+}): Promise<{ ok: boolean; ghlSynced: boolean; error?: string }> {
+  loadAmountOverrides();
+  const ds = await getDataset();
+  const targetOpp = findOppByOrderId(ds.opportunities, params.orderId);
+
+  let ghlSynced = false;
+  let errorMsg: string | undefined;
+  const ghlEventId =
+    params.ghlId ||
+    (params.appointmentId.startsWith("ghl-app-")
+      ? params.appointmentId.slice("ghl-app-".length)
+      : undefined);
+
+  if (ghlEventId) {
+    const res = await deleteContactAppointment(ghlEventId);
+    ghlSynced = res.ok;
+    if (!res.ok) errorMsg = res.error;
+  }
+
+  const key = targetOpp ? targetOpp.id : params.orderId;
+  const existing = orderOverridesMap.get(key) || orderOverridesMap.get(params.orderId) || {};
+  const nextAppts = (existing.appointments ?? []).filter(
+    (a) => a.id !== params.appointmentId && (!ghlEventId || a.ghlId !== ghlEventId),
+  );
+  saveOverrideForOpp(params.orderId, targetOpp, { ...existing, appointments: nextAppts });
+  return { ok: true, ghlSynced, error: errorMsg };
+}
+
 export async function updateOrderDetails(
   orderIdOrRawId: string,
   details: {
@@ -970,17 +1252,90 @@ export async function updateOrderDetails(
   loadAmountOverrides();
   const ds = await getDataset();
 
-  // Buscar oportunidad por rawId o por ID formateado (#XXXXXX o XXXXXX)
-  const cleanId = orderIdOrRawId.replace(/^#/, "").toUpperCase();
-  const targetOpp = ds.opportunities.find(
-    (o) =>
-      o.id === orderIdOrRawId ||
-      o.id.toUpperCase().endsWith(cleanId) ||
-      `#${o.id.slice(-6).toUpperCase()}` === orderIdOrRawId,
-  );
+  const targetOpp = findOppByOrderId(ds.opportunities, orderIdOrRawId);
+  const contactId = targetOpp?.contactId || "";
 
   const key = targetOpp ? targetOpp.id : orderIdOrRawId;
   const existing = orderOverridesMap.get(key) || orderOverridesMap.get(orderIdOrRawId) || {};
+
+  // Sincronizar tareas pendientes con GoHighLevel si el contacto existe
+  let syncedTasks = details.tasks;
+  if (details.tasks !== undefined && contactId) {
+    const updatedTasks: OrderTask[] = [];
+    for (const t of details.tasks) {
+      if (t.ghlId) {
+        const prev = (existing.tasks ?? []).find((x) => x.ghlId === t.ghlId || x.id === t.id);
+        if (!prev || prev.completed !== t.completed || prev.title !== t.title) {
+          await updateContactTask(contactId, t.ghlId, {
+            title: t.title,
+            dueDate: t.dueDate,
+            completed: t.completed,
+          });
+        }
+        updatedTasks.push(t);
+      } else {
+        const res = await createContactTask(contactId, {
+          title: t.title,
+          dueDate: t.dueDate,
+          completed: t.completed,
+          assignedTo: details.advisorId || targetOpp?.assignedTo || undefined,
+        });
+        updatedTasks.push(
+          res.ok && res.task?.id
+            ? { ...t, id: `ghl-task-${res.task.id}`, ghlId: res.task.id }
+            : t,
+        );
+      }
+    }
+    // Eliminar de GHL tareas que existían con ghlId y fueron quitadas
+    const keptGhlIds = new Set(updatedTasks.map((t) => t.ghlId).filter(Boolean));
+    for (const prev of existing.tasks ?? []) {
+      if (prev.ghlId && !keptGhlIds.has(prev.ghlId)) {
+        await deleteContactTask(contactId, prev.ghlId);
+      }
+    }
+    syncedTasks = updatedTasks;
+  }
+
+  // Sincronizar citas pendientes con GoHighLevel si el contacto existe
+  let syncedAppointments = details.appointments;
+  if (details.appointments !== undefined && contactId) {
+    const updatedAppts: OrderAppointment[] = [];
+    for (const a of details.appointments) {
+      if (a.ghlId) {
+        updatedAppts.push(a);
+      } else {
+        const res = await createContactAppointment({
+          contactId,
+          calendarId: a.calendarId,
+          title: a.title,
+          date: a.date,
+          time: a.time,
+          notes: a.notes,
+          assignedUserId: details.advisorId || targetOpp?.assignedTo || undefined,
+        });
+        updatedAppts.push(
+          res.ok && res.appointment?.id
+            ? {
+                ...a,
+                id: `ghl-app-${res.appointment.id}`,
+                ghlId: res.appointment.id,
+                calendarId: res.appointment.calendarId || a.calendarId,
+                status: res.appointment.appointmentStatus || "confirmed",
+              }
+            : a,
+        );
+      }
+    }
+    const keptApptGhlIds = new Set(updatedAppts.map((a) => a.ghlId).filter(Boolean));
+    for (const prev of existing.appointments ?? []) {
+      if (prev.ghlId && !keptApptGhlIds.has(prev.ghlId)) {
+        await deleteContactAppointment(prev.ghlId);
+      }
+    }
+    syncedAppointments = updatedAppts;
+  }
+
   const updated: OrderOverrideData = {
     ...existing,
     ...(details.amount !== undefined ? { amount: details.amount } : {}),
@@ -988,19 +1343,16 @@ export async function updateOrderDetails(
     ...(details.course !== undefined ? { course: details.course } : {}),
     ...(details.advisor !== undefined ? { advisor: details.advisor } : {}),
     ...(details.advisorId !== undefined ? { advisorId: details.advisorId } : {}),
-    ...(details.tasks !== undefined ? { tasks: details.tasks } : {}),
-    ...(details.appointments !== undefined ? { appointments: details.appointments } : {}),
+    ...(syncedTasks !== undefined ? { tasks: syncedTasks } : {}),
+    ...(syncedAppointments !== undefined ? { appointments: syncedAppointments } : {}),
   };
 
-  orderOverridesMap.set(key, updated);
-  orderOverridesMap.set(orderIdOrRawId, updated);
+  saveOverrideForOpp(orderIdOrRawId, targetOpp, updated);
   if (targetOpp) {
-    orderOverridesMap.set(`#${targetOpp.id.slice(-6).toUpperCase()}`, updated);
     if (details.amount !== undefined) targetOpp.monetaryValue = details.amount;
     if (details.course) targetOpp.name = `${details.course} - ${targetOpp.contactName || "Venta"}`;
     if (details.advisorId !== undefined) targetOpp.assignedTo = details.advisorId || null;
   }
-  saveAmountOverrides();
 
   // Si encontramos la oportunidad en la subcuenta de GHL, intentar sincronizar con la API remota
   if (targetOpp) {
@@ -1009,7 +1361,9 @@ export async function updateOrderDetails(
       if (details.amount !== undefined) updatesPayload.monetaryValue = details.amount;
       if (details.course) updatesPayload.name = `${details.course} - ${targetOpp.contactName || "Venta"}`;
       if (details.advisorId !== undefined) updatesPayload.assignedTo = details.advisorId || null;
-      await updateOpportunityDetails(targetOpp.id, updatesPayload);
+      if (Object.keys(updatesPayload).length > 0) {
+        await updateOpportunityDetails(targetOpp.id, updatesPayload);
+      }
     } catch (e) {
       console.warn("Sincronización remota con GHL falló o es de solo lectura, override local aplicado.");
     }

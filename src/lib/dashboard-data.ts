@@ -37,6 +37,7 @@ export type OrderStatus = "Pagado" | "Pendiente" | "Reembolsado" | "Fallido";
 
 export interface OrderTask {
   id: string;
+  ghlId?: string;
   title: string;
   dueDate?: string;
   completed?: boolean;
@@ -44,10 +45,13 @@ export interface OrderTask {
 
 export interface OrderAppointment {
   id: string;
+  ghlId?: string;
+  calendarId?: string;
   title: string;
   date: string;
   time?: string;
   notes?: string;
+  status?: string;
 }
 
 export interface Order {
